@@ -10,3 +10,7 @@
 secrets.json
 Development.json
 .env
+*.key
+*.crt
+*.pfx
+*.pem

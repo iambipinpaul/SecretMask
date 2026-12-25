@@ -1,6 +1,11 @@
 # SecretMask
 
-SecretMask is a small .NET 10 proxy for local development. It looks for actual values from your project's secret files in text going to a model API. Your app keeps using the original files. The proxy needs no subscription. Live API usage is billed by the provider.
+SecretMask is a .NET 10 proxy for local development. It checks outgoing model text against values from your .NET and Aspire secret files. Your app keeps using the originals. A local Codex session can use the ChatGPT gateway with its existing sign-in. A separate API-key mode supports OpenAI and Anthropic.
+
+| Mode | Address | Authentication |
+| --- | --- | --- |
+| [Codex with ChatGPT sign-in](#codex-with-chatgpt-sign-in) | `https://127.0.0.1:5279/v1` | Codex supplies your ChatGPT credential. A helper supplies a separate local gateway key. |
+| [API clients](#connect-an-api-key-client) | `http://127.0.0.1:5278/v1` | Caller-supplied provider key and standard API billing. |
 
 ```text
 ASP.NET Core / Aspire ──reads──► original secrets ──► your services
@@ -22,7 +27,58 @@ With the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) instal
 dotnet publish src -c Release -o run --no-self-contained -p:UseAppHost=false
 ```
 
-## Try it offline
+## Codex with ChatGPT sign-in
+
+The gateway runs under your user account. The installer never edits your Codex profile or installs a certificate into an OS trust store. Start with the offline preview. It reads only the included fictional data and returns local decisions. **Choosing the gateway in Codex is a separate step.** A running process by itself does not protect an existing conversation.
+
+### 1. Install at login
+
+Follow your platform guide for the preview, startup controls, upgrade and removal.
+
+| Platform | Install after publishing |
+| --- | --- |
+| [macOS LaunchAgent](docs/macos.md) | `./scripts/macos.sh install --preview` |
+| [Windows Scheduled Task](docs/windows.md) | `.\scripts\windows.ps1 install -Preview` |
+| [Linux systemd user service](docs/linux.md) | `bash scripts/linux.sh install --preview` |
+
+Each installer prepares a private state folder and starts the local service. On macOS, verify the mode using the public certificate.
+
+```sh
+base="$HOME/Library/Application Support/SecretMask"
+curl --noproxy '*' --cacert "$base/state/ca.crt" https://127.0.0.1:5279/health
+```
+
+Expect `{"service":"SecretMask","preview":true}`. A failed refresh returns 503 and stops model forwarding. The installer uses the same check on macOS before accepting an upgrade.
+
+### 2. Review the client settings
+
+The platform guide shows how to print the suggested TOML with the installed executable. The command below is for macOS.
+
+```sh
+dotnet "$base/app/SecretMask.dll" codex-config --state-dir "$base/state"
+```
+
+The output has paths specific to your machine and contains no keys. It selects a custom Responses provider, enables `requires_openai_auth`, and uses HTTP streaming over TLS. The credential helper supplies the local key in a separate header. Leave `env_key` and `experimental_bearer_token` out of this provider. Never copy a ChatGPT token into a file or command. Codex owns sign-in and refresh. [OpenAI gateway setup](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway#sign-in-with-chatgpt-through-a-gateway)
+
+When ready, back up your user configuration and merge the generated block into `~/.codex/config.toml` on macOS or Linux, or `%USERPROFILE%\.codex\config.toml` on Windows. Keep the top-level `model_provider` before the first table and replace duplicate settings. This can affect both the CLI and Desktop. Follow any workspace restrictions.
+
+Set `CODEX_CA_CERTIFICATE` to the absolute path of the public `ca.crt` **in the process launching Codex**. On macOS, fully quit Desktop before starting it again with the environment variable. A Dock launch may lose this variable. See the [macOS example](docs/macos.md#connect-codex). This changes trust for that process's other Codex connections too. Preserve any existing required CA bundle. Do not disable TLS validation. [OpenAI custom CA bundles](https://learn.chatgpt.com/docs/auth#custom-ca-bundles)
+
+### 3. Confirm the route before live use
+
+Sign in with ChatGPT normally. Check the selected provider, start a **new local chat** and type `Test pear-demo-4827 and sample-local-only-7298`. Expect a SecretMask preview reply reporting two matches. A regular model answer means the preview route has not been verified. Preview returns an empty catalog and a local streaming reply. Some clients may require selecting a known model manually. Never test routing with real secrets.
+
+To switch to live mode, repeat the platform install **without the preview flag**. That opts into all supported user secret stores. Check that health reports `preview: false` and use a fictional value to check a new session before trusting the connection. If you prefer to target only specific files, stop the service and run the installed DLL in the foreground with `--chatgpt --state-dir DIR --file PATH` instead.
+
+Live mode forwards the user authorization and any ChatGPT account ID to the first-party Codex backend only. Your workspace permissions and plan limits apply. The local key is stripped. Requests use `GET /v1/models` with an optional numeric `client_version`, `POST /v1/responses` and `POST /v1/responses/compact`. No fallback to an API-key endpoint occurs. A stopped proxy prevents calls using this gateway. To revert, restore your prior provider and launch settings, restart Codex, then stop or uninstall the service.
+
+### Security and lifetime
+
+The gateway handles the active bearer token in memory. Run it only under a trusted account. It creates a unique local certificate authority, signs a loopback-only server certificate and discards the authority's private key. The state directory holds `ca.crt`, `localhost.crt`, `localhost.key` and `gateway.key`. Keep it outside your repository. Other processes with the same user permissions may access it. The server certificate lasts 365 days. To renew or replace a compromised identity, stop the service, move the state folder to a private backup, reinstall and restart the client with the new public CA. Reinstallation alone reuses existing credentials.
+
+Only model requests using this provider pass through the gateway. Voice, agent-initiated network calls, plugins, remote tasks and other services can take separate paths. [OpenAI routing boundaries](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway#add-routing-headers-optional)
+
+## Try API-key mode offline
 
 From the repository root, start the proxy with the included dummy file. If you have a prebuilt archive, you can skip the build step and run this command from the extracted SecretMask folder with the ASP.NET Core 10 runtime. No third-party packages, certificates or system-wide proxy changes are needed.
 
@@ -68,7 +124,7 @@ dotnet run/SecretMask.dll --discover --preview
 
 SecretMask skips appsettings files. It collects nonblank strings and numbers from nested JSON, including arrays, plus common password, key and token fields inside connection strings. It ignores nulls and booleans. Matching is case-sensitive. Short values such as `1` can cause unrelated requests to be blocked. Use `--file` to narrow the scope. The files are reread before each supported request. Old values stay in memory until shutdown to protect replayed chat history. If a tracked file disappears or cannot be parsed, requests stop. Restart after deliberately removing a store. Linked discovery folders and linked source files are unsupported.
 
-## Connect a client
+## Connect an API-key client
 
 Run the proxy first. Clients must send their model requests to it. Keep it running while working. To switch to live forwarding, stop it and run the same command **without** `--preview`. For example, to cover the default stores, run `dotnet run/SecretMask.dll --discover`. You can use `--port 5279` to change the port if you also change the client settings. To stop using the proxy, restore your previous client settings and restart the client.
 
@@ -76,7 +132,7 @@ Run the proxy first. Clients must send their model requests to it. Keep it runni
 
 Merge [examples/codex.toml](examples/codex.toml) into your user-level `~/.codex/config.toml`. Keep the top-level `model_provider` setting above TOML section headers. Back up existing settings first. Set `OPENAI_API_KEY` in the client environment. Use a dummy value for the offline preview. Start a new local session. With the example file loaded, ask about `pear-demo-4827` and `sample-local-only-7298`. The expected preview reply reports two matches. Use only fictional values when testing. Local conversation history may include the original input.
 
-Live calls require your provider API key. This setup does not use a ChatGPT subscription. ChatGPT sign-in, Codex Desktop, cloud tasks and voice are unverified. [Codex provider configuration](https://developers.openai.com/codex/config-advanced/#custom-model-providers)
+Live calls in this mode require your provider API key. For subscription use, choose the separate [ChatGPT gateway](#codex-with-chatgpt-sign-in). [Codex provider configuration](https://developers.openai.com/codex/config-advanced/#custom-model-providers)
 
 ### Claude Code with an API key
 
@@ -85,9 +141,9 @@ Merge [examples/claude.json](examples/claude.json) into your user settings, or s
 ## Limits and trust
 
 - This reduces accidental disclosure in routed text. A local agent with permission to read the files can still see their contents. Direct network traffic, telemetry, separate tools and clients in a Dev Container can bypass this listener. A container's loopback is separate.
-- Only UTF-8 uncompressed JSON POST requests up to 8 MiB are supported. Routes are `/v1/responses`, `/v1/responses/compact`, `/v1/chat/completions`, `/v1/messages` and `/v1/messages/count_tokens`. The Anthropic routes also accept `?beta=true`. Other routes, WebSockets and recognized attachment formats are rejected. Audio, images and arbitrary binary content cannot be scanned.
+- Model submissions must use uncompressed UTF-8 JSON up to 8 MiB. In API-key mode, routes are `/v1/responses`, `/v1/responses/compact`, `/v1/chat/completions`, `/v1/messages` and `/v1/messages/count_tokens`. The Anthropic routes also accept `?beta=true`. WebSockets and recognized attachment formats are rejected. Audio, images and arbitrary binary content cannot be scanned.
 - Split, transformed, encoded or unregistered secrets may be missed. Some JSON escape forms are matched. No guarantee covers every representation. Matching protocol fields, numeric tokens and signed fields may force a block. The proxy never restores credentials in responses.
-- Use on a trusted, single-user machine. The loopback listener has no separate local authentication. Other local processes could infer matches. The proxy receives the provider key in the client's authentication header and passes it to the fixed API origin over HTTPS. Do not send it any other credential as authentication. It does not store prompts, keys or response bodies on disk. The local client and OS can retain their own records.
+- API-key mode has no separate local authentication. Other local processes could infer matches. The proxy forwards the provider key in the authentication header to its fixed API origin over HTTPS. Never use a ChatGPT token in API-key mode. SecretMask does not persist provider credentials, prompts or replies. The local client and OS can retain their own records.
 - Refresh costs grow with the number of projects. Limits are 4 MiB per secret file, 16,384 collected values and 4,194,304 characters across the retained values. Use specific trusted files when needed.
 
 ## Build and verify
@@ -100,4 +156,4 @@ dotnet run --project tests -c Release
 dotnet run --project src -c Release -- --file examples/demo.json --preview
 ```
 
-Tests use temporary fake home directories, loopback HTTP and a recording HTTP handler in place of both providers. The linked-directory test runs on Unix. Verified on macOS with 32 checks and an isolated Codex CLI preview. Live API calls and the Claude Code application have not been tested.
+Tests use temporary fake home directories, loopback HTTP and HTTPS, and a recording HTTP handler in place of live providers. The linked-directory test runs on Unix. On macOS, the installed login service and an isolated Codex CLI profile were tested in preview mode. Desktop sign-in with a real subscription, live provider requests and the Windows and Linux service managers remain unverified.

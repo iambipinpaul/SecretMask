@@ -1,0 +1,207 @@
+using System.IO.Compression;
+using System.Net;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using SecretMask;
+
+internal static class ChatGptChecks
+{
+    const string Origin = "https://chatgpt.com/backend-api/codex";
+    const string Models = "/v1/models?client_version=0.180.0";
+    const string Responses = "/v1/responses";
+    const string Account = "894c4dda-e4b6-4204-9374-d859d7468768";
+    const string Secret = "test-only-pear";
+    const string ToolOutput = """
+        {"input":[{"type":"function_call_output","call_id":"call_1","output":"password=test-only-pear"}],"stream":true}
+        """;
+
+    public static async Task Run(string home, Action<bool, string> check)
+    {
+        var dir = Path.Combine(home, "chatgpt-state");
+        var file = Path.Combine(home, "chatgpt-fixture.json");
+        File.WriteAllText(file, JsonSerializer.Serialize(new { Password = Secret }));
+        var exit = await SecretMask.Program.Main(["init", "--state-dir", dir]);
+        check(exit == 0 && new[] { "ca.crt", "localhost.crt", "localhost.key", "gateway.key" }
+            .All(name => File.Exists(Path.Combine(dir, name))), "init creates test-only TLS and gateway files");
+        var key = File.ReadAllText(Path.Combine(dir, "gateway.key")).Trim();
+        using var leaf = X509Certificate2.CreateFromPem(File.ReadAllText(Path.Combine(dir, "localhost.crt")));
+        var expected = leaf.GetRawCertData();
+        check(await SecretMask.Program.Main(["init", "--state-dir", dir]) == 0 &&
+            File.ReadAllText(Path.Combine(dir, "gateway.key")).Trim() == key,
+            "reinstall preserves gateway credentials");
+        if (!OperatingSystem.IsWindows())
+            check(File.GetUnixFileMode(Path.Combine(dir, "gateway.key")) == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
+                "local credentials are owner-only");
+        var originalOut = Console.Out;
+        using var config = new StringWriter();
+        int generated;
+        try
+        {
+            Console.SetOut(config);
+            generated = await SecretMask.Program.Main(["codex-config", "--state-dir", dir, "--port", "5280"]);
+        }
+        finally { Console.SetOut(originalOut); }
+        string sample = config.ToString();
+        check(generated == 0 && sample.Contains("https://127.0.0.1:5280/v1") &&
+            sample.Contains("requires_openai_auth = true") && sample.Contains("supports_websockets = false") &&
+            sample.Contains("credential_export") && !sample.Contains(key) && !sample.Contains("env_key"),
+            "generated config uses Codex sign-in and a separate helper without embedding a key");
+        var settings = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file]) with { Port = 0 };
+        var transport = new ChatTransport();
+        using var upstream = new HttpClient(transport);
+
+        foreach (bool preview in new[] { true, false })
+        {
+            await using var app = SecretMask.Program.Build(settings with { Preview = preview }, upstream);
+            await app.StartAsync();
+            var address = new Uri(app.Urls.Single());
+            string mode = preview ? "Preview" : "Mock provider";
+            check(address.Scheme == "https" && address.IsLoopback, mode + " listens on loopback HTTPS");
+            using var local = new HttpClient(new HttpClientHandler
+            {
+                UseProxy = false, AllowAutoRedirect = false,
+                ServerCertificateCustomValidationCallback = (_, cert, _, errors) =>
+                    (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None &&
+                    cert is not null && cert.GetRawCertData().AsSpan().SequenceEqual(expected)
+            }) { BaseAddress = address };
+
+            async Task<HttpResponseMessage> Call(string path, string? body, Action<HttpRequestMessage>? edit = null)
+            {
+                using var req = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, path);
+                if (body is not null) req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+                req.Headers.Add("X-SecretMask-Key", "Bearer " + key);
+                req.Headers.Add("Authorization", "Bearer synthetic-chatgpt");
+                req.Headers.Add("ChatGPT-Account-ID", Account);
+                req.Headers.Add("X-Private-Note", "do-not-forward");
+                edit?.Invoke(req);
+                return await local.SendAsync(req);
+            }
+
+            async Task Deny(string name, string path = Responses, string? body = ToolOutput,
+                Action<HttpRequestMessage>? edit = null, int? status = null)
+            {
+                int before = transport.Calls;
+                using var reply = await Call(path, body, edit);
+                var text = await reply.Content.ReadAsStringAsync();
+                var code = (int)reply.StatusCode;
+                check((status.HasValue ? code == status : code is >= 400 and < 500) && before == transport.Calls &&
+                    !text.Contains(Secret) && !text.Contains(key), "ChatGPT rejects " + name + " locally");
+            }
+
+            using var health = JsonDocument.Parse(await local.GetStringAsync("/health"));
+            check(health.RootElement.GetProperty("preview").GetBoolean() == preview &&
+                health.RootElement.GetProperty("service").GetString() == "SecretMask" && transport.Calls == 0,
+                mode + " health check is local and identifies the mode");
+            using var stream = await Call(Responses, ToolOutput, req => req.Headers.Add("X-Codex-Turn-State", "turn-state"));
+            var data = await stream.Content.ReadAsStringAsync();
+            if (preview)
+            {
+                check(stream.IsSuccessStatusCode && data.Contains("response.completed") && !data.Contains(Secret) &&
+                    transport.Calls == 0, "ChatGPT preview stays offline");
+                using var catalog = await Call(Models, null);
+                using var body = JsonDocument.Parse(await catalog.Content.ReadAsStringAsync());
+                check(catalog.IsSuccessStatusCode && body.RootElement.GetProperty("models").GetArrayLength() == 0 &&
+                    transport.Calls == 0, "preview model catalog stays offline");
+                await Deny("unauthenticated preview", edit: r => r.Headers.Remove("X-SecretMask-Key"), status: 401);
+                await app.StopAsync();
+                continue;
+            }
+            check(stream.IsSuccessStatusCode && stream.Content.Headers.ContentType?.MediaType == "text/event-stream" &&
+                data == RecordingHandler.Sse && transport.Target == Origin + "/responses" &&
+                transport.Body.Contains("password=[SECRET]") && !transport.Body.Contains(Secret),
+                "ChatGPT masks tool output and relays SSE without restoring secrets");
+            check(transport.Auth == "Bearer synthetic-chatgpt" && transport.AccountId == Account &&
+                !transport.Headers.Contains("X-SecretMask-Key", StringComparison.OrdinalIgnoreCase) &&
+                !transport.Headers.Contains(key) && !transport.Headers.Contains("do-not-forward"),
+                "ChatGPT forwards only provider credentials and approved headers");
+            check(transport.Headers.Contains("turn-state") &&
+                stream.Headers.GetValues("X-Codex-Turn-State").Single() == "next-turn" &&
+                !stream.Headers.Contains("Set-Cookie"), "turn metadata passes through without cookies");
+
+            using var models = await Call(Models, null);
+            check(models.IsSuccessStatusCode && transport.Method == HttpMethod.Get &&
+                transport.Target == Origin + "/models?client_version=0.180.0" && models.Headers.ETag?.Tag == "\"fixture\"",
+                "ChatGPT models preserves client version and ETag");
+            using var compact = await Call(Responses + "/compact", ToolOutput.Replace(",\"stream\":true", ""));
+            check(compact.IsSuccessStatusCode && transport.Method == HttpMethod.Post &&
+                transport.Target == Origin + "/responses/compact" && transport.Body.Contains("password=[SECRET]") &&
+                !transport.Body.Contains(Secret), "ChatGPT masks replayed output during compaction");
+
+            await Deny("missing gateway key", edit: r => r.Headers.Remove("X-SecretMask-Key"), status: 401);
+            await Deny("wrong gateway key", edit: r =>
+            {
+                r.Headers.Remove("X-SecretMask-Key");
+                r.Headers.Add("X-SecretMask-Key", "Bearer wrong-token");
+            }, status: 401);
+            await Deny("missing authorization", edit: r => r.Headers.Remove("Authorization"), status: 401);
+            await Deny("project key on subscription route", edit: r =>
+                r.Headers.Authorization = new("Bearer", "sk-test-fixture"), status: 401);
+            await Deny("model lookup without gateway key", Models, null, r => r.Headers.Remove("X-SecretMask-Key"), 401);
+            await Deny("secret in account header", edit: r =>
+            {
+                r.Headers.Remove("ChatGPT-Account-ID");
+                r.Headers.Add("ChatGPT-Account-ID", Secret);
+            });
+            await Deny("zstd encoding", edit: r => r.Content!.Headers.ContentEncoding.Add("zstd"));
+            await Deny("compressed bytes", edit: r =>
+            {
+                using var buffer = new MemoryStream();
+                using (var gzip = new GZipStream(buffer, CompressionMode.Compress))
+                    gzip.Write(Encoding.UTF8.GetBytes(ToolOutput));
+                r.Content!.Dispose();
+                r.Content = new ByteArrayContent(buffer.ToArray());
+                r.Content.Headers.ContentType = new("application/json");
+                r.Content.Headers.ContentEncoding.Add("gzip");
+            });
+            await Deny("unparseable JSON", body: "{broken");
+            await Deny("image input", body: """{"input":[{"type":"input_image","image_url":"example"}]}""");
+            await Deny("model query extension", Models + "&other=1", null);
+            await Deny("invalid model version", "/v1/models?client_version=untrusted", null);
+            foreach (var path in new[] { "/v1/files", "/v1/messages", "/v1/chat/completions", Responses + "?other=1" })
+                await Deny(path, path);
+
+            transport.Expired = true;
+            using var expired = await Call(Responses, ToolOutput);
+            check(expired.StatusCode == HttpStatusCode.Unauthorized, "session expiry reaches Codex for refresh");
+            transport.Expired = false;
+            int priorRedirect = transport.Calls;
+            transport.Redirect = true;
+            using var denied = await Call(Responses, ToolOutput);
+            check(denied.StatusCode == HttpStatusCode.BadGateway && denied.Headers.Location is null &&
+                transport.Calls == priorRedirect + 1, "ChatGPT refuses upstream redirects");
+            await app.StopAsync();
+        }
+    }
+
+    sealed class ChatTransport : HttpMessageHandler
+    {
+        public int Calls;
+        public bool Redirect, Expired;
+        public HttpMethod? Method;
+        public string Body = "", Target = "", Headers = "";
+        public string? Auth, AccountId;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Calls++;
+            Method = request.Method;
+            Target = request.RequestUri!.AbsoluteUri;
+            Body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(token);
+            Headers = request.Headers.ToString();
+            Auth = request.Headers.Authorization?.ToString();
+            AccountId = request.Headers.TryGetValues("ChatGPT-Account-ID", out var ids) ? ids.Single() : null;
+            var reply = new HttpResponseMessage(Expired ? HttpStatusCode.Unauthorized :
+                Redirect ? HttpStatusCode.TemporaryRedirect : HttpStatusCode.OK);
+            reply.Headers.Add("X-Codex-Turn-State", "next-turn");
+            reply.Headers.Add("Set-Cookie", "never=returned");
+            if (Redirect) reply.Headers.Location = new Uri("https://elsewhere.invalid/");
+            reply.Headers.ETag = new("\"fixture\"");
+            reply.Content = Target.EndsWith("/responses", StringComparison.Ordinal)
+                ? new StringContent(RecordingHandler.Sse, Encoding.UTF8, "text/event-stream")
+                : new StringContent("{}", Encoding.UTF8, "application/json");
+            return reply;
+        }
+    }
+}

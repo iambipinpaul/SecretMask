@@ -1,6 +1,8 @@
 using System.Net;
 using System.Text;
 using System.Net.Http.Json;
+using System.Diagnostics;
+using System.Xml.Linq;
 using SecretMask;
 
 // Throwaway stores only. A recording handler replaces the internet-facing transport.
@@ -155,6 +157,32 @@ try
     await Mode(settings with { Preview = true }, responses, 200, "response.completed", 0, "local Codex preview stream", true);
     await Mode(settings with { Block = true }, responses, 403, "detected", 0, "strict block mode");
     await Mode(settings with { MaskAnthropic = true }, "/v1/messages/count_tokens", 200, "[SECRET]", 1, "optional Anthropic masking");
+    await ChatGptChecks.Run(home, Check);
+    if (OperatingSystem.IsMacOS())
+    {
+        // Rendering never bootstraps launchd or mutates a real login session.
+        var script = Path.GetFullPath("../../../../scripts/macos.sh", AppContext.BaseDirectory);
+        foreach (bool preview in new[] { true, false })
+        {
+            var start = new ProcessStartInfo("/bin/bash") { RedirectStandardOutput = true, UseShellExecute = false };
+            start.Environment["HOME"] = Path.Combine(home, "Example & Demo");
+            start.ArgumentList.Add(script);
+            start.ArgumentList.Add("render-plist");
+            if (preview) start.ArgumentList.Add("--preview");
+            using var process = Process.Start(start)!;
+            var plist = XDocument.Parse(await process.StandardOutput.ReadToEndAsync());
+            await process.WaitForExitAsync();
+            var entries = plist.Root!.Element("dict")!.Elements().Chunk(2).ToDictionary(x => x[0].Value, x => x[1]);
+            var argv = entries["ProgramArguments"].Elements().Select(x => x.Value).ToArray();
+            var root = Path.Combine(start.Environment["HOME"]!, "Library/Application Support/SecretMask");
+            string[] tail = preview ? ["--preview", "--file", Path.Combine(root, "app/demo.json")] : ["--discover"];
+            string[] wanted = [Path.Combine(root, "app/SecretMask.dll"), "--chatgpt", "--state-dir", Path.Combine(root, "state"),
+                "--port", "5279", .. tail];
+            Check(process.ExitCode == 0 && entries["RunAtLoad"].Name == "true" &&
+                entries["Label"].Value == "local.secretmask.gateway" && argv.Skip(1).SequenceEqual(wanted),
+                preview ? "login preview uses only the example file" : "live login opts into discovery");
+        }
+    }
     Console.WriteLine($"{passed} checks passed. No provider contacted.");
 }
 finally { Directory.Delete(home, true); }

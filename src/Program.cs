@@ -2,12 +2,17 @@ using System.Net;
 
 namespace SecretMask;
 
-internal sealed record Settings(string[] Files, bool Discover, int Port, bool Preview, bool Block, bool MaskAnthropic)
+internal sealed record Settings(string[] Files, bool Discover, int Port, bool Preview, bool Block, bool MaskAnthropic,
+    string? ChatGptState = null)
 {
+    public bool ChatGpt => ChatGptState != null;
+
     public static Settings Parse(string[] args)
     {
         var files = new List<string>();
-        int port = 5278;
+        string? state = null;
+        int port = 0;
+        bool chatGpt = false;
         bool discover = false, preview = false, block = false, maskAnthropic = false;
         for (int i = 0; i < args.Length; i++)
         {
@@ -15,6 +20,8 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
             {
                 case "--file" when i + 1 < args.Length: files.Add(Path.GetFullPath(args[++i])); break;
                 case "--discover": discover = true; break;
+                case "--chatgpt": chatGpt = true; break;
+                case "--state-dir" when i + 1 < args.Length: state = Path.GetFullPath(args[++i]); break;
                 case "--port" when i + 1 < args.Length && int.TryParse(args[++i], out port) && port is >= 1 and <= 65535: break;
                 case "--preview": preview = true; break;
                 case "--block": block = true; break;
@@ -22,16 +29,22 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
                 default: throw new ArgumentException();
             }
         }
-        if ((!discover && files.Count == 0) || (block && maskAnthropic)) throw new ArgumentException();
-        return new(files.ToArray(), discover, port, preview, block, maskAnthropic);
+        if ((!discover && files.Count == 0) || (block && maskAnthropic) ||
+            chatGpt != (state != null) || (chatGpt && maskAnthropic)) throw new ArgumentException();
+        return new(files.ToArray(), discover, port == 0 ? (chatGpt ? 5279 : 5278) : port,
+            preview, block, maskAnthropic, state);
     }
 }
 
 internal static class Program
 {
     const string Usage = """
-        SecretMask 0.1  |  local text filter
+        SecretMask 0.2  |  local text filter
         secretmask (--file PATH ... | --discover) [--preview] [--port 5278] [--block | --mask-anthropic]
+        secretmask init --state-dir DIR
+        secretmask codex-config --state-dir DIR [--port 5279]
+        secretmask --chatgpt --state-dir DIR (--file PATH ... | --discover) [--preview] [--port 5279] [--block]
+        --chatgpt          HTTPS gateway for ChatGPT-authenticated Codex. Requires initialized state.
         --file PATH        Read one trusted JSON file. Repeat for more files.
         --discover         Include this user's .NET and Aspire Development secret stores across projects.
         --preview          Return only a local decision and match count. Never call a provider.
@@ -45,6 +58,15 @@ internal static class Program
         {
             Console.WriteLine(Usage);
             return args.Length == 0 ? 2 : 0;
+        }
+        if (args[0] is "init" or "codex-config" or "gateway-key")
+        {
+            try { return GatewayState.Command(args); }
+            catch
+            {
+                Console.Error.WriteLine("Check the command, state directory, file permissions, and certificate validity.");
+                return 1;
+            }
         }
         Settings settings;
         try { settings = Settings.Parse(args); }
@@ -68,7 +90,8 @@ internal static class Program
             using var upstream = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) };
             await using var app = Build(settings, upstream);
             await app.StartAsync();
-            Console.WriteLine($"Listening on http://127.0.0.1:{settings.Port} | " +
+            string protocol = settings.ChatGpt ? "https" : "http";
+            Console.WriteLine($"Listening on {protocol}://127.0.0.1:{settings.Port} | " +
                 (settings.Preview ? "preview only, no upstream calls" : "live API forwarding") + " | Ctrl+C to stop");
             await app.WaitForShutdownAsync();
             return 0;
@@ -83,21 +106,26 @@ internal static class Program
 
     internal static WebApplication Build(Settings settings, HttpClient upstream)
     {
-        var proxy = new Proxy(settings, upstream);
+        var gateway = settings.ChatGptState is { } dir ? GatewayState.Load(dir) : null;
+        var proxy = new Proxy(settings, upstream, gateway);
         // Do not load settings, Kestrel endpoints or logging providers from the working directory.
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions
         {
             Args = [], ContentRootPath = AppContext.BaseDirectory
         });
         builder.Logging.ClearProviders();
-        builder.WebHost.UseKestrelCore().UseSockets().ConfigureKestrel(server =>
+        builder.WebHost.UseKestrelCore().UseSockets().UseKestrelHttpsConfiguration().ConfigureKestrel(server =>
         {
             server.AddServerHeader = false;
             server.Limits.MaxRequestBodySize = Proxy.MaxBytes;
             server.Limits.MaxConcurrentConnections = 32;
-            server.Listen(IPAddress.Loopback, settings.Port);
+            server.Listen(IPAddress.Loopback, settings.Port, endpoint =>
+            {
+                if (gateway != null) endpoint.UseHttps(gateway.Certificate);
+            });
         });
         var app = builder.Build();
+        if (gateway != null) app.Lifetime.ApplicationStopped.Register(gateway.Dispose);
         app.Run(proxy.Handle);
         return app;
     }
