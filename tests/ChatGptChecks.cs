@@ -175,6 +175,40 @@ internal static class ChatGptChecks
                     """{"tool_choice":{"type":"function","name":"auto"},"input":"hi"}""");
                 check(custom.IsSuccessStatusCode && transport.Body.Contains("\"name\":\"[SECRET]\""),
                     "custom tool choices cannot claim the fixed enum exemption");
+                const string toolId = "at_0195a6ce-12d7-7bc3-8151-4191804adabe";
+                const string tools = """
+                    {"input":[{"type":"additional_tools","id":"at_0195a6ce-12d7-7bc3-8151-4191804adabe","tools":[]},
+                      {"type":"function_call_output","output":{"id":"reference-180"}}]}
+                    """;
+                using var toolReply = await Call(Responses, tools);
+                using var toolRequest = JsonDocument.Parse(transport.Body);
+                var items = toolRequest.RootElement.GetProperty("input");
+                check(toolReply.IsSuccessStatusCode && items[0].GetProperty("id").GetString() == toolId &&
+                    items[1].GetProperty("output").GetProperty("id").GetString() == "reference-[SECRET]",
+                    "additional tools keep a valid UUID despite a short overlap while nested tool data stays masked");
+                await Deny("invalid generated ID with a secret", body: tools.Replace(toolId, "at_demo-header-secret"), status: 422);
+                await Deny("previously damaged generated ID", body: tools.Replace(toolId, "at_bad[SECRET]id"), status: 422);
+                await Deny("unrecognized item carrying a matching ID", body: tools.Replace("additional_tools", "unknown"), status: 422);
+                await Deny("matching tool call reference", body:
+                    """{"input":[{"type":"function_call_output","call_id":"call_demo-header-secret","output":"hi"}]}""", status: 422);
+                const string callId = "call_abcdef180ghijklmnopqrstu";
+                const string pair = """
+                    {"input":[{"type":"function_call","call_id":"call_abcdef180ghijklmnopqrstu","name":"example","arguments":"{}"},
+                    {"type":"function_call_output","call_id":"call_abcdef180ghijklmnopqrstu","output":"180"}]}
+                    """;
+                using var paired = await Call(Responses + "/compact", pair);
+                using var pairedRequest = JsonDocument.Parse(transport.Body);
+                var calls = pairedRequest.RootElement.GetProperty("input");
+                check(paired.IsSuccessStatusCode && calls[0].GetProperty("call_id").GetString() == callId &&
+                    calls[1].GetProperty("call_id").GetString() == callId && calls[1].GetProperty("output").GetString() == "[SECRET]",
+                    "compaction keeps generated call IDs paired and filters the output");
+                await Deny("invalid matching call reference shape", body: pair.Replace(callId, "call_abcdef180ghijklmnopqrst!"), status: 422);
+                File.WriteAllText(source, JsonSerializer.Serialize(new { Fragment = toolId[^7..], Call = callId }));
+                await Deny("long match inside an additional tools ID", body: tools, status: 422);
+                await Deny("full generated call ID in store", body: pair, status: 422);
+                const string another = "at_0195a6ce-12d7-7bc3-8151-4191804ab234";
+                File.WriteAllText(source, JsonSerializer.Serialize(new { Secret = another }));
+                await Deny("full generated tools ID in store", body: tools.Replace(toolId, another), status: 422);
                 await Deny("secret tool schema property", body:
                     """{"tools":[{"type":"function","parameters":{"properties":{"input":{"type":"string"}}}}]}""", status: 422);
                 await Deny("sensitive opaque protocol data", body:

@@ -39,7 +39,7 @@ internal sealed class SecretIndex(Settings settings)
     }
 }
 
-internal enum Rejection { UnsafeMatch, MediaField, UnsupportedItem, RemoteTool, PropertyName, ProtectedField, NumericValue, Header }
+internal enum Rejection { UnsafeMatch, MediaField, UnsupportedItem, RemoteTool, PropertyName, ProtectedField, NumericValue, Header, Identifier }
 internal sealed class UnsafePayload(Rejection reason = Rejection.UnsafeMatch) : Exception
 {
     public Rejection Reason { get; } = reason;
@@ -72,17 +72,39 @@ internal sealed class TextFilter
 
     // Codex supplies the account independently of the prompt. A short hex fragment
     // can occur by chance in a UUID. Keep longer matches and full IDs protected.
-    public bool IsRoutingUuid(string value)
+    public bool IsRoutingUuid(string value) => IsUuid(value) && !HasLongMatch(value);
+
+    static bool IsUuid(ReadOnlySpan<char> value) =>
+        value.Length == 36 && Guid.TryParseExact(value, "D", out _);
+
+    bool HasLongMatch(string value)
     {
-        if (value.Length != 36 || !Guid.TryParseExact(value, "D", out _)) return false;
         for (int i = 0; i < value.Length; i++)
             if (byFirst.TryGetValue(value[i], out var candidates))
                 foreach (var term in candidates)
                 {
                     if (term.Length < 5) break;
-                    if (value.AsSpan(i).StartsWith(term, StringComparison.Ordinal)) return false;
+                    if (value.AsSpan(i).StartsWith(term, StringComparison.Ordinal)) return true;
                 }
-        return true;
+        return false;
+    }
+
+    // A placeholder is not a legal ID and would also break the link between a
+    // function call and its output. Only tolerate short overlaps in generated IDs.
+    bool GeneratedIdentifier(JsonElement item, string name, string value)
+    {
+        if (!item.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
+            return false;
+        bool recognized = (name, type.GetString()) switch
+        {
+            ("id", "additional_tools") => value.StartsWith("at_", StringComparison.Ordinal) &&
+                IsUuid(value.AsSpan(3)),
+            ("call_id", "function_call" or "function_call_output") => value.Length == 29 &&
+                value.StartsWith("call_", StringComparison.Ordinal) &&
+                value.Skip(5).All(char.IsAsciiLetterOrDigit),
+            _ => false
+        };
+        return recognized && !HasLongMatch(value);
     }
 
     string Replace(string text, ref int matches)
@@ -207,6 +229,14 @@ internal sealed class TextFilter
                             (part == Part.Request && p.Name == "prompt_cache_key" && Contains(value)))
                         {
                             if (++matches > 100_000) throw new UnsafePayload();
+                            continue;
+                        }
+                        if (part == Part.Input && p.Name is "id" or "call_id")
+                        {
+                            if (value.Contains(Mask, StringComparison.Ordinal) ||
+                                (Contains(value) && !GeneratedIdentifier(item, p.Name, value)))
+                                throw new UnsafePayload(Rejection.Identifier);
+                            writer.WriteString(p.Name, value);
                             continue;
                         }
                         if (ProtocolLiteral(part, p.Name, value))

@@ -54,6 +54,7 @@ internal sealed partial class Proxy
                 Rejection.ProtectedField => "Secret matched a protected protocol field.",
                 Rejection.NumericValue => "Secret matched a numeric value that cannot be replaced with text.",
                 Rejection.Header => "Repeated or sensitive request header.",
+                Rejection.Identifier => "Codex item or tool call ID is already masked or matches a protected value. Try a new chat.",
                 _ => "Request cannot be safely masked."
             };
             await Reject(ctx, 422, reason + " Nothing forwarded.");
