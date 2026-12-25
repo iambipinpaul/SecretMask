@@ -20,13 +20,37 @@
   "resolute_manual": {
     "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
     "remoteUser": "vscode",
-    "features": { "secretmask": { "configureCodex": false } },
+    "features": { "secretmask": { "configureCodex": false, "nativeAot": false } },
     "waitFor": "postStartCommand"
   },
   "resolute_live": {
     "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
     "remoteUser": "vscode",
     "features": { "secretmask": { "mode": "live", "configureCodex": true } },
+    "waitFor": "postStartCommand"
+  },
+  "aot_preview": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "nativeAot": true } },
+    "waitFor": "postStartCommand"
+  },
+  "aot_manual": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "configureCodex": false, "nativeAot": true } },
+    "waitFor": "postStartCommand"
+  },
+  "aot_resolute_preview": {
+    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "configureCodex": true, "nativeAot": true } },
+    "waitFor": "postStartCommand"
+  },
+  "aot_resolute_live": {
+    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "mode": "live", "configureCodex": true, "nativeAot": true } },
     "waitFor": "postStartCommand"
   }
 }

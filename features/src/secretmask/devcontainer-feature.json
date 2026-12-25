@@ -1,6 +1,6 @@
 {
   "id": "secretmask",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "name": "SecretMask for Codex",
   "description": "Start a loopback HTTPS gateway for Codex. Offline preview is the default.",
   "options": {
@@ -9,6 +9,11 @@
       "enum": ["preview", "live"],
       "default": "preview",
       "description": "Preview uses fictional values offline. Live discovers this container user's .NET and Aspire secrets and forwards masked requests with ChatGPT sign-in."
+    },
+    "nativeAot": {
+      "type": "boolean",
+      "default": false,
+      "description": "Install the Native AOT executable instead of the default self-contained .NET build. Rebuild the container to switch."
     },
     "configureCodex": {
       "type": "boolean",

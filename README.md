@@ -193,10 +193,11 @@ dotnet run --project src -c Release -- --file examples/demo.json --preview
 
 Tests use temporary fake home directories, loopback HTTP and HTTPS, and a recording HTTP handler in place of live providers. The linked-directory test runs on Unix. On macOS, the installed login service and an isolated Codex CLI profile were tested in preview mode. Desktop sign-in with a real subscription, live provider requests and the Windows and Linux service managers remain unverified.
 
-After `bash features/build.sh`, run the offline workflow test on Linux with Git, a .NET SDK and the full Python 3.11+ standard library. Use `linux-arm64` on ARM64.
+After [building the Feature on Linux](features/README.md#build-and-release), run the offline workflow test on both executables with Git, the .NET SDK and the full Python 3.11+ standard library. Use `linux-arm64` on ARM64.
 
 ```sh
 python3 -I scripts/test-codex-workflow.py features/src/secretmask/bin/linux-x64
+python3 -I scripts/test-codex-workflow.py features/src/secretmask/bin/linux-x64-aot
 ```
 
 For the optional app-server test, use a trusted Linux Dev Container with a standalone Codex executable at `/home/vscode/.local/bin/codex` or supply its absolute path as the second argument. The container image needs the `vscode` user, Bash, Python 3.11+, tar and a .NET 10 or 11 SDK. The runner copies the CLI into a disposable instance of the image with networking disabled. It mounts the source and test scripts read-only, creates temporary settings, uses synthetic credentials and runs harmless `printf` commands. It tests the bundled catalog with a simulated provider. It does not check live model availability or plan entitlements.

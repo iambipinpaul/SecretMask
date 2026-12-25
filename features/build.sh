@@ -1,21 +1,28 @@
 #!/usr/bin/env bash
-# Assemble exactly the payload consumed by the official Dev Container CLI.
+# Build both choices on the target CPU. CI combines the two Linux jobs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=features/src/secretmask
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$out/bin"
-for rid in linux-x64 linux-arm64; do
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) rid=linux-x64 ;;
+    Linux-aarch64) rid=linux-arm64 ;;
+    *) echo 'Build in a Linux x64 or Arm64 environment with the .NET 10 SDK, clang and zlib development headers.' >&2; exit 1 ;;
+esac
+
+publish() {
+    local name=$1
+    shift
     dotnet publish src/SecretMask.csproj -r "$rid" -c Release --self-contained true \
-        -p:PackAsTool=false -p:PublishSingleFile=true -p:PublishTrimmed=false \
-        -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true \
-        -p:DebugType=None -o "$tmp/$rid"
-    install -m 0755 "$tmp/$rid/SecretMask" "$out/bin/$rid"
-done
+        -p:PackAsTool=false -p:DebugType=None -o "$tmp/$name" "$@"
+}
+publish managed -p:PublishSingleFile=true -p:PublishTrimmed=false \
+    -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+publish native -p:PublishAot=true -p:StripSymbols=true
+
+mkdir -p "$out/bin"
+install -m 0755 "$tmp/managed/SecretMask" "$out/bin/$rid"
+install -m 0755 "$tmp/native/SecretMask" "$out/bin/$rid-aot"
 cd "$out"
-if command -v sha256sum >/dev/null; then
-    sha256sum bin/linux-arm64 bin/linux-x64 > checksums.txt
-else
-    shasum -a 256 bin/linux-arm64 bin/linux-x64 > checksums.txt
-fi
+sha256sum "bin/$rid" "bin/$rid-aot" > checksums.txt
