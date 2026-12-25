@@ -101,7 +101,7 @@ def check(binary, root):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     with subprocess.Popen([binary, "--preview", "--chatgpt", "--state-dir", state,
-                           "--discover", "--port", str(port)], cwd=root, env=env,
+                           "--discover", "--smart-keys", "Mode", "--port", str(port)], cwd=root, env=env,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
         try:
             def post(items, route="/v1/responses", raw=None):
@@ -181,6 +181,15 @@ def check(binary, root):
             aspire.write_text(json.dumps({"Parameters": {"Other": "new-fixture-key"}}))
             assert post(OTHER + " new-fixture-key")[1]["matches"] == 2
             print("PASS  large request, match cap, invalid requests, store recovery and rotation")
+            assert post("automatic automation token: auto " + CANARY)[1]["matches"] == 2
+            assert post("automatic")[1]["decision"] == "allow"
+            aspire.write_text(json.dumps({"Parameters": {"Password": "matic"}}))
+            assert post("automatic")[1]["matches"] == 2
+            aspire.write_text(json.dumps({"Parameters": {"Connection": "Host=db;Password=auto"}}))
+            assert post("automation")[1]["matches"] == 1
+            aspire.write_text(json.dumps({"Parameters": {"Other": OTHER}}))
+            assert post("automation")[1]["matches"] == 1
+            print("PASS  strict Aspire credential overrides smart .NET setting across rotations")
         finally:
             proc.terminate()
 

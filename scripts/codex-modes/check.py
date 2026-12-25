@@ -13,6 +13,12 @@ if (not __debug__ or not Path("/.dockerenv").exists() or
     raise SystemExit("Run only in a disposable Docker container with --network none and checks enabled.")
 
 
+def write_fixture(*extra):
+    Path("fixture.json").write_text(json.dumps({
+        "Display": {"Mode": "auto"}, "credentials": ["180", "test-canary-79031", *extra]
+    }))
+
+
 def exercise(proc, home):
     def send(**msg):
         proc.stdin.write(json.dumps(msg) + "\n")
@@ -55,12 +61,12 @@ def exercise(proc, home):
         full = mode == "full"
         marker = "MODE_OK_" + chr(65 + n // 26) + chr(65 + n % 26)
         if mode == "blocked":
-            Path("fixture.json").write_text(json.dumps(["180", "auto", "test-canary-79031", "risk_level"]))
+            write_fixture("risk_level")
         Path("case").write_text(f"{n}\n{mode}\n{model}\n{effort}\n{previous}")
         previous = model
         Path("observed").write_text("")
         turn = call("turn/start", threadId=thread_id, model=model, effort=effort,
-                    input=[{"type": "text", "text": f"Print {marker} for isolated test-canary-79031"}],
+                    input=[{"type": "text", "text": f"Print {marker} for automation auto test-canary-79031"}],
                     approvalPolicy="never" if full else "on-request",
                     approvalsReviewer="user" if manual or full else "auto_review",
                     sandboxPolicy={"type": "dangerFullAccess" if full else "workspaceWrite"})
@@ -117,7 +123,7 @@ def main():
             <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
             <EnableDefaultContentItems>false</EnableDefaultContentItems></PropertyGroup></Project>""")
         subprocess.run(["dotnet", "build", "--disable-build-servers", "--configfile", "NuGet.Config", "-v:q"], env=env, check=True)
-        Path("fixture.json").write_text(json.dumps(["180", "auto", "test-canary-79031"]))
+        write_fixture()
         with subprocess.Popen(["dotnet", f"bin/Debug/net{major}.0/Modes.dll"], env=env, stdout=subprocess.DEVNULL) as gateway:
             try:
                 for _ in range(200):

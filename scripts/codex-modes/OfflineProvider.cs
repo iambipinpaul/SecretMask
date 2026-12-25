@@ -8,14 +8,15 @@ using SecretMask;
 sealed class OfflineProvider : HttpMessageHandler
 {
     static readonly AsyncLocal<JsonElement> Incoming = new();
+    static readonly Settings Fixture = new(["fixture.json"], false, 0, false, false, false, "identity",
+        SmartKeys: SmartMatching.ParseKeys("Display:Mode"));
 
     public static async Task Main()
     {
         if (GatewayState.Command(["init", "--state-dir", "identity"]) != 0) throw new Exception("TLS setup failed");
-        var settings = new Settings(["fixture.json"], false, 0, false, false, false, "identity");
         using var client = new HttpClient(new OfflineProvider());
         using var gateway = GatewayState.Load("identity");
-        var proxy = new Proxy(settings, client, gateway);
+        var proxy = new Proxy(Fixture, client, gateway);
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, o => o.UseHttps(gateway.Certificate)));
@@ -63,6 +64,15 @@ sealed class OfflineProvider : HttpMessageHandler
             req.Headers.GetValues("ChatGPT-Account-ID").Single() == "894c4dda-e4b6-4204-9374-d859d7468768" &&
             !body.Contains("test-canary-79031") && !req.Headers.ToString().Contains("test-canary-79031") &&
             body.Contains("[SECRET]") && !body.Contains("call_[SECRET]") && !body.Contains("rs_[SECRET]");
+        // Persistent effort can append a developer note after the current prompt.
+        if (!compact && !review && !result)
+        {
+            var sent = input.LastOrDefault(i => i.TryGetProperty("role", out var role) && role.ValueEquals("user"));
+            bool matches = sent.ValueKind == JsonValueKind.Object &&
+                sent.ToString().Contains($"Print {marker} for automation [SECRET] [SECRET]");
+            if (!matches) Console.Error.WriteLine($"Missing masked user prompt on turn {turn}.");
+            clean &= matches;
+        }
         var original = Incoming.Value;
         bool Unchanged(string key) => root.TryGetProperty(key, out var after)
             ? original.TryGetProperty(key, out var before) && JsonElement.DeepEquals(before, after)
@@ -116,7 +126,7 @@ sealed class OfflineProvider : HttpMessageHandler
         var expected = JsonNode.Parse(after.GetRawText())!.AsObject();
         replay["model"] = reviewer;
         expected["model"] = reviewer;
-        var filter = new TextFilter(SecretSources.Load(["fixture.json"], false));
+        var filter = new SecretIndex(Fixture).Refresh();
         var result = filter.Filter(JsonSerializer.SerializeToUtf8Bytes(replay), codex: true);
         return JsonNode.DeepEquals(JsonNode.Parse(result.Body), expected);
     }
