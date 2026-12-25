@@ -4,9 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 version=$(jq -er .version src/secretmask/devcontainer-feature.json)
 ref="ghcr.io/$FEATURE_NAMESPACE/secretmask:$version"
-workspace=$(mktemp -d)
-mkdir "$workspace/.devcontainer"
-cp test/secretmask/preview.py "$workspace/"
+# The runner and the container's non-root user have different UIDs. Keep the
+# parent private and mount only a traversable directory with the synthetic test.
+workspace="$(mktemp -d)/workspace"
+install -d -m 0755 "$workspace" "$workspace/.devcontainer"
+install -m 0644 test/secretmask/preview.py "$workspace/preview.py"
 jq -n --arg ref "$ref" '{
     image: "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
     remoteUser: "vscode",
