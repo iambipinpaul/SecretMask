@@ -32,6 +32,8 @@ command = ["/usr/local/bin/secretmask", "gateway-key", "--state-dir", str(state)
 check([export["command"], *export["args"]] == command, "credential helper uses the self-contained executable")
 key = subprocess.check_output(command, text=True).strip()
 tls = ssl.create_default_context(cafile=os.environ["CODEX_CA_CERTIFICATE"])
+# Exercise the same strict certificate checks on Ubuntu 24.04 as on 26.04.
+tls.verify_flags |= ssl.VERIFY_X509_STRICT
 samples = ["pear-demo-4827", "sample-local-only-7298"]
 
 def request(prompt, stream=False, authorized=True):

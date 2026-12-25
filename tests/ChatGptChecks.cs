@@ -44,6 +44,11 @@ internal static class ChatGptChecks
             .All(name => File.Exists(Path.Combine(dir, name))), "init creates test-only TLS and gateway files");
         var key = File.ReadAllText(Path.Combine(dir, "gateway.key")).Trim();
         using var leaf = X509Certificate2.CreateFromPem(File.ReadAllText(Path.Combine(dir, "localhost.crt")));
+        using var root = X509Certificate2.CreateFromPem(File.ReadAllText(Path.Combine(dir, "ca.crt")));
+        var issuerId = root.Extensions.OfType<X509SubjectKeyIdentifierExtension>().Single();
+        var authority = leaf.Extensions.OfType<X509AuthorityKeyIdentifierExtension>().SingleOrDefault();
+        check(authority?.KeyIdentifier is { } id && id.Span.SequenceEqual(issuerId.SubjectKeyIdentifierBytes.Span),
+            "loopback certificate identifies its issuing CA for strict TLS clients");
         var expected = leaf.GetRawCertData();
         check(await SecretMask.Program.Main(["init", "--state-dir", dir]) == 0 &&
             File.ReadAllText(Path.Combine(dir, "gateway.key")).Trim() == key,

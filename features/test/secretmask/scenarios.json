@@ -10,5 +10,17 @@
     "remoteUser": "vscode",
     "features": { "secretmask": { "configureCodex": false } },
     "waitFor": "postStartCommand"
+  },
+  "resolute_preview": {
+    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "configureCodex": true } },
+    "waitFor": "postStartCommand"
+  },
+  "resolute_manual": {
+    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "configureCodex": false } },
+    "waitFor": "postStartCommand"
   }
 }

@@ -11,9 +11,10 @@ case "${CONFIGURECODEX:-true}" in true|false) ;; *) fail 'configureCodex must be
 . /etc/os-release
 case "$ID:$VERSION_ID" in
     ubuntu:24.04) icu=libicu74; ssl=libssl3t64 ;;
+    ubuntu:26.04) icu=libicu78; ssl=libssl3t64 ;;
     debian:12) icu=libicu72; ssl=libssl3 ;;
     debian:13) icu=libicu76; ssl=libssl3t64 ;;
-    *) fail 'Use Ubuntu 24.04 or Debian 12/13 with glibc.' ;;
+    *) fail 'Use Ubuntu 24.04/26.04 or Debian 12/13 with glibc.' ;;
 esac
 case "$(dpkg --print-architecture)" in
     amd64) rid=linux-x64 ;;
