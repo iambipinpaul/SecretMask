@@ -17,7 +17,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.5": {}
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.6": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -42,7 +42,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.5": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.6": {
       "mode": "live",
       "configureCodex": true
     }
@@ -65,11 +65,13 @@ Codex supplies its ChatGPT credential to the local gateway, which sends it to th
 
 The filter replaces exact matches in supported outgoing text with `[SECRET]`. It can miss transformed or unregistered secrets. It cannot prevent another process under the same user from reading files. Voice, plugins, tools and other traffic may use separate routes. See [limits](../README.md).
 
-## Upgrading to 0.1.5
+## Upgrading to 0.1.6
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
 
-Version 0.1.5 fixes a local HTTP 422 that could follow a successful greeting when Codex used a custom tool. It recognizes the separate IDs for the tool and its result, plus their shared call reference. Short values still get masked in tool arguments, results and regular text. A longer secret match or a damaged ID still blocks the request locally.
+Version 0.1.6 fixes a local HTTP 422 when short values overlap with recognized reasoning IDs or encrypted replay state. It preserves model settings during switches and checks that the planned action reaches automatic review unchanged. If masking would change the action or the decision schema, the gateway blocks that review locally. See [permissions and model switching](../README.md#permissions-and-model-switching).
+
+Version 0.1.5 fixed a local HTTP 422 that could follow a successful greeting when Codex used a custom tool. It recognizes the separate IDs for the tool and its result, plus their shared call reference. Short values still get masked in tool arguments, results and regular text. A longer secret match or a damaged ID still blocks the request locally.
 
 Version 0.1.4 fixed invalid `input[].id` errors caused by a short value matching part of a Codex additional-tools ID. It also keeps recognized function call IDs paired with their results. If an older chat still contains a damaged ID, start a new chat. The gateway never rewrites saved conversations.
 

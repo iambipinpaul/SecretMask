@@ -39,7 +39,7 @@ internal sealed class SecretIndex(Settings settings)
     }
 }
 
-internal enum Rejection { UnsafeMatch, MediaField, UnsupportedItem, RemoteTool, PropertyName, ProtectedField, NumericValue, Header, Identifier }
+internal enum Rejection { UnsafeMatch, MediaField, UnsupportedItem, RemoteTool, PropertyName, ProtectedField, NumericValue, Header, Identifier, DamagedId, AmbiguousItem, ReplayState, Review }
 internal sealed class UnsafePayload(Rejection reason = Rejection.UnsafeMatch) : Exception
 {
     public Rejection Reason { get; } = reason;
@@ -50,6 +50,7 @@ internal sealed class TextFilter
 {
     const string Mask = "[SECRET]";
     readonly SearchValues<string> search;
+    readonly SearchValues<string>? longSearch;
     readonly Dictionary<char, string[]> byFirst;
     public bool HasShortValues { get; }
 
@@ -65,6 +66,9 @@ internal sealed class TextFilter
         }
         HasShortValues = terms.Any(t => t.Length < 4);
         search = SearchValues.Create(terms.ToArray(), StringComparison.Ordinal);
+        var longer = terms.Where(t => t.Length >= 5).ToArray();
+        if (longer.Length > 0)
+            longSearch = longer.Length == terms.Count ? search : SearchValues.Create(longer, StringComparison.Ordinal);
         byFirst = terms.GroupBy(s => s[0]).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Length).ToArray());
     }
 
@@ -72,51 +76,11 @@ internal sealed class TextFilter
 
     // Codex supplies the account independently of the prompt. A short hex fragment
     // can occur by chance in a UUID. Keep longer matches and full IDs protected.
-    public bool IsRoutingUuid(string value) => IsUuid(value) && !HasLongMatch(value);
+    public bool IsRoutingUuid(string value) => CodexProtocol.IsUuid(value) && !HasLongMatch(value);
 
-    static bool IsUuid(ReadOnlySpan<char> value) =>
-        value.Length == 36 && Guid.TryParseExact(value, "D", out _);
-
-    bool HasLongMatch(string value)
-    {
-        for (int i = 0; i < value.Length; i++)
-            if (byFirst.TryGetValue(value[i], out var candidates))
-                foreach (var term in candidates)
-                {
-                    if (term.Length < 5) break;
-                    if (value.AsSpan(i).StartsWith(term, StringComparison.Ordinal)) return true;
-                }
-        return false;
-    }
-
-    // A placeholder is not a legal ID and would also break the link between a
-    // function call and its output. Only tolerate short overlaps in generated IDs.
-    bool GeneratedIdentifier(JsonElement item, string name, string value)
-    {
-        if (!item.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
-            return false;
-
-        bool UuidId(string prefix) => value.StartsWith(prefix, StringComparison.Ordinal) &&
-            IsUuid(value.AsSpan(prefix.Length));
-        bool HexId(string prefix, int digits) => value.Length == prefix.Length + digits &&
-            value.StartsWith(prefix, StringComparison.Ordinal) && value.Skip(prefix.Length).All(char.IsAsciiHexDigit);
-
-        // The server assigns an item ID, the client assigns a separate output ID,
-        // and both halves share a call_id. Check each in its own protocol position.
-        bool recognized = (name, type.GetString()) switch
-        {
-            ("id", "additional_tools") => UuidId("at_"),
-            ("id", "custom_tool_call") => HexId("ctc_", 50),
-            ("id", "custom_tool_call_output") => UuidId("ctco_"),
-            ("id", "function_call") => HexId("fc_", 50),
-            ("id", "function_call_output") => UuidId("fco_"),
-            ("call_id", "function_call" or "function_call_output" or "custom_tool_call" or "custom_tool_call_output") =>
-                HexId("call_", 32) || (value.Length == 29 && value.StartsWith("call_", StringComparison.Ordinal) &&
-                    value.Skip(5).All(char.IsAsciiLetterOrDigit)),
-            _ => false
-        };
-        return recognized && !HasLongMatch(value);
-    }
+    // Scan all offsets once, even in long opaque replay fields. A short hit
+    // must never hide an overlapping longer secret.
+    bool HasLongMatch(string value) => longSearch is not null && value.AsSpan().IndexOfAny(longSearch) >= 0;
 
     string Replace(string text, ref int matches)
     {
@@ -142,6 +106,7 @@ internal sealed class TextFilter
     {
         using var doc = JsonDocument.Parse(body);
         if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new UnsafePayload();
+        if (codex) CodexProtocol.CheckReview(doc.RootElement, this);
         using var output = new MemoryStream();
         int matches = 0;
         using (var writer = new Utf8JsonWriter(output, new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
@@ -152,7 +117,7 @@ internal sealed class TextFilter
 
     // A tool may declare an argument called "attachments" without sending any files.
     // Follow only schema edges. Defaults, examples and tool results remain ordinary data.
-    enum Part { Data, Request, Input, Content, ClientMetadata, Tool, Schema, Properties, Definitions }
+    enum Part { Data, Request, Input, Content, Summary, ClientMetadata, Tool, Schema, Properties, Definitions, Reasoning, TextOptions }
 
     static Part Child(Part parent, JsonElement item, JsonProperty field)
     {
@@ -165,7 +130,8 @@ internal sealed class TextFilter
                 (Part.Request, "input") => Part.Input,
                 (Part.Request, "tools") => Part.Tool,
                 (Part.Input, "content") => Part.Content,
-                (Part.Input, "tools") when HasType("additional_tools") => Part.Tool,
+                (Part.Input, "summary") when HasType("reasoning") => Part.Summary,
+                (Part.Input, "tools") when HasType("additional_tools") || HasType("tool_search_output") => Part.Tool,
                 (Part.Tool, "tools") when HasType("namespace") => Part.Tool,
                 (Part.Schema, "anyOf" or "allOf" or "oneOf" or "prefixItems" or "items") => Part.Schema,
                 _ => Part.Data
@@ -174,6 +140,8 @@ internal sealed class TextFilter
         return (parent, field.Name) switch
         {
             (Part.Request, "client_metadata") => Part.ClientMetadata,
+            (Part.Request, "reasoning") => Part.Reasoning,
+            (Part.Request, "text") => Part.TextOptions,
             (Part.Tool, "function") when HasType("function") => Part.Tool,
             (Part.Tool, "parameters" or "input_schema") => Part.Schema,
             (Part.Schema, "properties") => Part.Properties,
@@ -186,16 +154,17 @@ internal sealed class TextFilter
 
     // Only fixed Responses vocabulary at its protocol location is structural.
     // Never give arbitrary user objects, schema property names or tool results this exemption.
-    static bool ProtocolName(Part part, JsonElement item, string name) => part switch
+    static bool ProtocolName(Part part, string? kind, string name) => part switch
     {
         Part.Request => name is "model" or "instructions" or "input" or "tools" or "tool_choice"
             or "parallel_tool_calls" or "stream" or "store" or "reasoning" or "text" or "include"
             or "client_metadata" or "prompt_cache_key" or "service_tier",
-        Part.Input when name == "input" => item.TryGetProperty("type", out var type) &&
-            type.ValueKind == JsonValueKind.String && type.ValueEquals("custom_tool_call"),
+        Part.Input when name == "input" => kind == "custom_tool_call",
         Part.Input => name is "id" or "type" or "role" or "content" or "output" or "call_id"
             or "name" or "arguments" or "tools" or "status" or "summary" or "encrypted_content",
-        Part.Content => name is "type" or "text",
+        Part.Content or Part.Summary => name is "type" or "text",
+        Part.Reasoning => name is "effort" or "summary" or "context",
+        Part.TextOptions => name is "verbosity" or "format",
         Part.Tool => name is "name" or "description" or "type" or "parameters" or "strict" or "tools",
         Part.Schema => name is "type" or "description" or "items" or "properties" or "required"
             or "additionalProperties" or "enum" or "anyOf" or "oneOf" or "allOf",
@@ -205,10 +174,16 @@ internal sealed class TextFilter
     static bool ProtocolLiteral(Part part, string name, string value) => (part, name) switch
     {
         (Part.Request, "tool_choice") => value is "auto" or "none" or "required",
+        (Part.Reasoning, "context") => value == "all_turns",
+        (Part.Reasoning, "summary") => value is "auto" or "concise" or "detailed",
+        (Part.Reasoning, "effort") => value is "none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max" or "ultra" or "persistent",
+        (Part.TextOptions, "verbosity") => value is "low" or "medium" or "high",
         (Part.Input, "role") => value is "user" or "assistant" or "developer" or "system",
         (Part.Input, "type") => value is "message" or "function_call" or "function_call_output"
-            or "custom_tool_call" or "custom_tool_call_output" or "additional_tools" or "reasoning",
+            or "custom_tool_call" or "custom_tool_call_output" or "additional_tools" or "reasoning" or "compaction"
+            or "web_search_call" or "file_search_call" or "tool_search_call" or "tool_search_output",
         (Part.Content, "type") => value is "input_text" or "output_text",
+        (Part.Summary, "type") => value == "summary_text",
         (Part.Tool, "type") => value is "function" or "namespace",
         (Part.Schema, "type") => value is "string" or "number" or "integer" or "array" or "object" or "boolean" or "null",
         _ => false
@@ -219,6 +194,7 @@ internal sealed class TextFilter
         switch (item.ValueKind)
         {
             case JsonValueKind.Object:
+                string? kind = codex && part == Part.Input ? CodexProtocol.ItemType(item) : null;
                 writer.WriteStartObject();
                 foreach (var p in item.EnumerateObject())
                 {
@@ -246,23 +222,37 @@ internal sealed class TextFilter
                         }
                         if (part == Part.Input && p.Name is "id" or "call_id")
                         {
-                            if (value.Contains(Mask, StringComparison.Ordinal) ||
-                                (Contains(value) && !GeneratedIdentifier(item, p.Name, value)))
+                            if (value.Contains(Mask, StringComparison.Ordinal))
+                                throw new UnsafePayload(Rejection.DamagedId);
+                            if (Contains(value) && (!CodexProtocol.IsGeneratedId(kind, p.Name, value) || HasLongMatch(value)))
                                 throw new UnsafePayload(Rejection.Identifier);
+                            writer.WriteString(p.Name, value);
+                            continue;
+                        }
+                        if (part == Part.Input && p.NameEquals("encrypted_content") && kind is "reasoning" or "compaction")
+                        {
+                            if (value.Contains(Mask, StringComparison.Ordinal) ||
+                                (Contains(value) && (!CodexProtocol.IsReplayState(kind, item, value) || HasLongMatch(value))))
+                                throw new UnsafePayload(Rejection.ReplayState);
                             writer.WriteString(p.Name, value);
                             continue;
                         }
                         if (ProtocolLiteral(part, p.Name, value))
                         {
+                            if (part is Part.Reasoning or Part.TextOptions && HasLongMatch(value))
+                                throw new UnsafePayload(Rejection.ProtectedField);
                             writer.WriteString(p.Name, value);
                             continue;
                         }
                     }
-                    if (!(codex && ProtocolName(part, item, p.Name)) && Contains(p.Name))
+                    if (!(codex && ProtocolName(part, kind, p.Name)) && Contains(p.Name))
                         throw new UnsafePayload(Rejection.PropertyName);
                     writer.WritePropertyName(p.Name);
                     int before = matches;
                     Write(p.Value, writer, ref matches, Child(part, item, p), codex);
+                    if (codex && before != matches && (part == Part.Reasoning && p.Name is "context" or "effort" or "summary"
+                        || part == Part.TextOptions && p.Name == "verbosity"))
+                        throw new UnsafePayload(Rejection.ProtectedField);
                     if (!declaration && before != matches && p.Name is "model" or "type" or "signature" or "encrypted_content" or "thinking")
                         throw new UnsafePayload(Rejection.ProtectedField);
                 }

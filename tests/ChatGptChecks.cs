@@ -233,6 +233,13 @@ internal static class ChatGptChecks
                 await Deny("malformed custom result UUID", body: followUp.Replace(resultId, resultId[..^1]), status: 422);
                 await Deny("non-hex call reference", body: followUp.Replace(reference, reference[..^1] + "z"), status: 422);
                 await Deny("custom tool ID on wrong item type", body: followUp.Replace("custom_tool_call\"", "message\""), status: 422);
+                await LongSessionChecks.Run(source, async (route, request) =>
+                {
+                    int before = transport.Calls;
+                    using var response = await Call(route, request);
+                    string replyText = await response.Content.ReadAsStringAsync();
+                    return ((int)response.StatusCode, transport.Calls - before, transport.Body, replyText);
+                }, check);
                 File.WriteAllText(source, JsonSerializer.Serialize(new { Item = itemId[4..12] }));
                 await Deny("long secret inside generated custom tool ID", body: followUp, status: 422);
                 File.WriteAllText(source, JsonSerializer.Serialize(new { Reference = reference }));

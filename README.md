@@ -94,13 +94,24 @@ Short fragments of up to four characters can overlap with generated IDs. SecretM
 |---|---|
 | Account ID | UUID |
 | Additional tools | `at_` and a UUID |
-| Function or custom tool item | `fc_` or `ctc_` and 50 hexadecimal characters |
+| Function or custom tool item | `fc_` or `ctc_` and 48 or 50 hexadecimal characters |
+| Reasoning, compaction, web search or file search | `rs_`, `cmp_`, `ws_` or `fs_` and 48 or 50 hexadecimal characters |
 | Function or custom tool result | `fco_` or `ctco_` and a UUID |
 | Shared call reference | `call_` and either 24 alphanumeric ASCII characters or 32 hexadecimal characters |
 
 A longer match, including a full stored ID, blocks forwarding. An unrecognized matching item or call ID is rejected locally so the gateway never inserts `[SECRET]` into it.
 
-This exception never applies to free text. Prompts, tool output and conversation history still mask short values, even inside ordinary words and branch names. Sensitive dynamic field names, unsafe numeric substitutions and protected values such as encrypted content still block forwarding. API-key mode retains its original checks.
+Codex needs to replay [reasoning](https://developers.openai.com/api/docs/guides/reasoning) and [compaction](https://developers.openai.com/api/docs/guides/compaction) state unchanged. In a direct input item, a short overlap in `encrypted_content` can pass when the item has the expected ID and a long URL-safe encoded value with valid length and padding. A reasoning item also needs a summary array. These format checks are SecretMask heuristics. They cannot prove that a provider issued the data. A short value in a matching envelope can reach the provider unchanged. A match of five or more characters in that field still blocks the request.
+
+Prompts, summaries and tool output still mask short values, even inside ordinary words and branch names. A sensitive dynamic field name, unsafe numeric substitution or protected signature can still stop the request. API-key mode retains its original checks.
+
+### Permissions and model switching
+
+Codex controls permissions. Keep the mode you need. In **Ask for approval**, you review prompts in Codex. In **Approve for me**, Codex can send a separate [automatic review](https://learn.chatgpt.com/docs/sandboxing/auto-review) request. In **Full access**, the gateway still filters routed model requests. It cannot restrict a shell command's own network traffic.
+
+For the recognized Codex 0.180 reviewer schema, SecretMask masks surrounding history and checks the planned action and decision format. If it would redact the action or change the decision schema, it returns a local 422. Check the proposed action manually or use a reference to the secret instead of its value. An invalid or unavailable reviewer cannot grant permission. This check depends on the reviewer message format and should be retested when upgrading Codex.
+
+Short overlaps in recognized reasoning and verbosity choices are preserved at their protocol locations. An earlier model may first receive a request to summarize the thread during a model switch. The next turn uses the selected model. Switching models does not require a gateway restart.
 
 ## Try API-key mode offline
 
@@ -181,3 +192,15 @@ dotnet run --project src -c Release -- --file examples/demo.json --preview
 ```
 
 Tests use temporary fake home directories, loopback HTTP and HTTPS, and a recording HTTP handler in place of live providers. The linked-directory test runs on Unix. On macOS, the installed login service and an isolated Codex CLI profile were tested in preview mode. Desktop sign-in with a real subscription, live provider requests and the Windows and Linux service managers remain unverified.
+
+After `bash features/build.sh`, run the offline workflow test on Linux with Git, a .NET SDK and the full Python 3.11+ standard library. Use `linux-arm64` on ARM64.
+
+```sh
+python3 -I scripts/test-codex-workflow.py features/src/secretmask/bin/linux-x64
+```
+
+For the optional app-server test, use a trusted Linux Dev Container with a standalone Codex executable at `/home/vscode/.local/bin/codex` or supply its absolute path as the second argument. The container image needs the `vscode` user, Bash, Python 3.11+, tar and a .NET 10 or 11 SDK. The runner copies the CLI into a disposable instance of the image with networking disabled. It mounts the source and test scripts read-only, creates temporary settings, uses synthetic credentials and runs harmless `printf` commands. It tests the bundled catalog with a simulated provider. It does not check live model availability or plan entitlements.
+
+```sh
+bash scripts/codex-modes/run.sh "$CONTAINER_NAME"
+```

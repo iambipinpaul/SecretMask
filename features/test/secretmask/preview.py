@@ -89,6 +89,15 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise SystemExit("Timed out waiting for the tool replay preview")
             check(status == 200 and json.loads(body) == {"preview": True, "forwarded": False,
                   "decision": "mask", "matches": 2}, "custom tool replay masks only input and output")
+            state_text = "A1-b_c90Z180auto" * 12
+            reasoning = {"type": "reasoning", "id": "rs_180" + "a" * 47,
+                         "summary": [{"type": "summary_text", "text": "value 180"}],
+                         "encrypted_content": state_text}
+            status, body = request([reasoning, *history], port=port)
+            check(status == 200 and json.loads(body) == {"preview": True, "forwarded": False,
+                  "decision": "mask", "matches": 3}, "reasoning replay preserves IDs and opaque state but masks text")
+            status, reason = request([{**reasoning, "encrypted_content": "180"}], port=port)
+            check(status == 422 and "180" not in reason, "reject malformed protected state without exposing its value")
             history[1]["call_id"] = "call_[SECRET]"
             check(request(history, port=port)[0] == 422, "damaged tool reference blocked locally")
         finally:

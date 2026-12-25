@@ -187,6 +187,7 @@ try
     await Mode(settings with { MaskAnthropic = true }, "/v1/messages/count_tokens", 200, "[SECRET]", 1, "optional Anthropic masking");
     File.Delete(dotnet); // Start the dev container check with empty synthetic stores.
     CodexToolChecks.Run(Check);
+    CodexReplayChecks.Run(Check);
     await ChatGptChecks.Run(home, Check);
     if (OperatingSystem.IsMacOS())
     {

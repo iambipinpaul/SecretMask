@@ -54,7 +54,11 @@ internal sealed partial class Proxy
                 Rejection.ProtectedField => "Secret matched a protected protocol field.",
                 Rejection.NumericValue => "Secret matched a numeric value that cannot be replaced with text.",
                 Rejection.Header => "Repeated or sensitive request header.",
-                Rejection.Identifier => "Codex item or tool call ID is already masked or cannot be safely forwarded.",
+                Rejection.Identifier => "A stored value matches an unrecognized or protected Codex ID.",
+                Rejection.DamagedId => "A Codex ID already contains a mask. Retry in a new chat.",
+                Rejection.AmbiguousItem => "A Codex item has duplicate protocol fields.",
+                Rejection.ReplayState => "Encrypted reasoning or compaction state cannot be safely replayed.",
+                Rejection.Review => "Cannot preserve the planned action and decision schema for automatic review. Check the action manually.",
                 _ => "Request cannot be safely masked."
             };
             await Reject(ctx, 422, reason + " Nothing forwarded.");

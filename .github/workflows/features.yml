@@ -35,6 +35,8 @@ jobs:
           devcontainer-cli-version: ${{ env.CLI_VERSION }}
       - name: Build self-contained Linux x64 and Arm64 executables
         run: bash features/build.sh
+      - name: Exercise the Linux binary with Git, .NET, concurrent requests and recovery
+        run: python3 -I scripts/test-codex-workflow.py features/src/secretmask/bin/linux-x64
       - name: Test automatic configuration and manual setup
         run: |
           npm install -g "@devcontainers/cli@$CLI_VERSION"

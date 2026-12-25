@@ -46,11 +46,12 @@ internal static class CodexToolChecks
         check(replay.Matches == 0 && replay.Body.SequenceEqual(masked.Body),
             "already filtered tool history survives a second pass unchanged");
 
-        void Reject(string label, string type, string id, string callId, string secret = shortValue)
+        void Reject(string label, string type, string id, string callId, string secret = shortValue,
+            Rejection expected = Rejection.Identifier)
         {
             var data = JsonSerializer.SerializeToUtf8Bytes(new { input = new[] { new { type, id, call_id = callId } } });
             try { new TextFilter([shortValue, secret]).Filter(data, codex: true); }
-            catch (UnsafePayload e) when (e.Reason == Rejection.Identifier) { check(true, label); return; }
+            catch (UnsafePayload e) when (e.Reason == expected) { check(true, label); return; }
             check(false, label);
         }
         Reject("custom output cannot use a function result ID", "custom_tool_call_output", functionResult, customRef);
@@ -59,7 +60,8 @@ internal static class CodexToolChecks
         Reject("a five-character match anywhere inside a valid ID blocks", "custom_tool_call", custom, customRef, custom[^5..]);
         Reject("stored output UUID is protected even without its prefix", "custom_tool_call_output", customResult, customRef, customResult[5..]);
         Reject("a stored complete custom tool ID stays protected", "custom_tool_call", custom, customRef, custom);
-        Reject("placeholder inside a required reference cannot be replayed", "function_call", function, "call_[SECRET]");
+        Reject("placeholder inside a required reference cannot be replayed", "function_call", function, "call_[SECRET]",
+            expected: Rejection.DamagedId);
 
         var nested = JsonSerializer.SerializeToUtf8Bytes(new
         {
