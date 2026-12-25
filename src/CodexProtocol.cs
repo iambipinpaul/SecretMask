@@ -2,32 +2,12 @@ using System.Text.Json;
 
 namespace SecretMask;
 
-// Consulted only for direct members of a Codex Responses input array.
-// A matching value still has to pass TextFilter's long-match check.
+// Rules for direct Codex Responses fields. Tool data cannot select these policies.
 internal static class CodexProtocol
 {
-    public static string? ItemType(JsonElement item)
-    {
-        string? type = null;
-        int seen = 0;
-        foreach (var field in item.EnumerateObject())
-        {
-            int bit = field.Name switch
-            {
-                "type" => 1, "id" => 2, "call_id" => 4, "encrypted_content" => 8, "summary" => 16,
-                _ => 0
-            };
-            // Do not rely on first-vs-last property resolution for an exemption.
-            if ((seen & bit) != 0) throw new UnsafePayload(Rejection.AmbiguousItem);
-            seen |= bit;
-            if (field.NameEquals("type") && field.Value.ValueKind == JsonValueKind.String)
-                type = field.Value.GetString();
-        }
-        return type;
-    }
-
     public static bool IsUuid(ReadOnlySpan<char> value) =>
-        value.Length == 36 && Guid.TryParseExact(value, "D", out _);
+        value.Length == 36 && !value.ContainsAnyExcept("0123456789abcdefABCDEF-") &&
+        Guid.TryParseExact(value, "D", out _);
 
     // Codex 0.180 sends the planned action as a separate JSON string in the
     // reviewer message. A developer note can follow it on persistent effort.
@@ -69,45 +49,85 @@ internal static class CodexProtocol
         };
 
         if (Sensitive(planned) || HasMatch(format)) throw new UnsafePayload(Rejection.Review);
-        using var action = JsonDocument.Parse(planned);
+        using var action = JsonDocument.Parse(planned, new JsonDocumentOptions { AllowDuplicateProperties = false });
         if (action.RootElement.ValueKind != JsonValueKind.Object || HasMatch(action.RootElement))
             throw new UnsafePayload(Rejection.Review);
     }
 
-    // The item, its result and the shared call reference have different shapes.
-    // Keep the field, item kind and prefix coupled even if the suffix looks valid.
+    // Reviewed against openai/codex rust-v0.180.0, protocol/src/models.rs
+    // (ResponseItem::id_prefix). Never learn new shapes from incoming user data.
+    enum IdShape { Optional, Uuid, Uuid7, Server, ServerOrUuid7 }
+    readonly record struct Item(string Prefix, IdShape Shape, bool Call = false, bool Replay = false);
+
+    static Item? Describe(string? kind) => kind switch
+    {
+        "message" => new("msg_", IdShape.Optional),
+        "agent_message" => new("amsg_", IdShape.Uuid7),
+        "additional_tools" => new("at_", IdShape.Uuid),
+        "function_call" => new("fc_", IdShape.Server, Call: true),
+        "custom_tool_call" => new("ctc_", IdShape.Server, Call: true),
+        "function_call_output" => new("fco_", IdShape.Uuid, Call: true),
+        "custom_tool_call_output" => new("ctco_", IdShape.Uuid, Call: true),
+        "local_shell_call" => new("lsh_", IdShape.Server, Call: true),
+        "tool_search_call" => new("tsc_", IdShape.Server, Call: true),
+        "tool_search_output" => new("tso_", IdShape.ServerOrUuid7, Call: true),
+        "web_search_call" => new("ws_", IdShape.Server),
+        "file_search_call" => new("fs_", IdShape.Server),
+        "reasoning" => new("rs_", IdShape.Server, Replay: true),
+        "compaction" or "context_compaction" => new("cmp_", IdShape.Server, Replay: true),
+        _ => null
+    };
+
+    public static bool IsInputType(string value) => Describe(value) is not null;
+    public static bool IsReplayItem(string? kind) => Describe(kind)?.Replay == true;
+
+    public static bool IsOptionalMessageId(string? kind, JsonElement item, string value) =>
+        value.StartsWith("msg_", StringComparison.Ordinal) &&
+        (Describe(kind)?.Shape == IdShape.Optional ||
+         (kind is null && !item.TryGetProperty("type", out _) && item.TryGetProperty("role", out var role)
+            && role.ValueKind == JsonValueKind.String && role.GetString() is "user" or "assistant" or "developer" or "system"));
+
+    static bool Hex(ReadOnlySpan<char> text) => !text.ContainsAnyExcept("0123456789abcdefABCDEF");
+    static bool ClientUuid7(ReadOnlySpan<char> text) =>
+        IsUuid(text) && text[14] == '7' && text[19] is '8' or '9' or 'a' or 'A' or 'b' or 'B';
+
+    // A shape only permits an incidental short match. The filter independently
+    // checks for longer matches, including a stored full ID or a stored suffix.
     public static bool IsGeneratedId(string? kind, string field, string value)
     {
-        bool UuidId(string prefix) => value.StartsWith(prefix, StringComparison.Ordinal) &&
-            IsUuid(value.AsSpan(prefix.Length));
-        bool HexId(string prefix, int digits) => value.Length == prefix.Length + digits &&
-            value.StartsWith(prefix, StringComparison.Ordinal) && value.Skip(prefix.Length).All(char.IsAsciiHexDigit);
-        bool ServerId(string prefix) => HexId(prefix, 48) || HexId(prefix, 50);
-
-        return (field, kind) switch
+        if (Describe(kind) is not { } spec) return false;
+        if (field == "call_id")
         {
-            ("id", "additional_tools") => UuidId("at_"),
-            ("id", "reasoning") => ServerId("rs_"),
-            ("id", "compaction") => ServerId("cmp_"),
-            ("id", "web_search_call") => ServerId("ws_"),
-            ("id", "file_search_call") => ServerId("fs_"),
-            ("id", "custom_tool_call") => ServerId("ctc_"),
-            ("id", "custom_tool_call_output") => UuidId("ctco_"),
-            ("id", "function_call") => ServerId("fc_"),
-            ("id", "function_call_output") => UuidId("fco_"),
-            ("call_id", "function_call" or "function_call_output" or "custom_tool_call" or "custom_tool_call_output"
-                or "tool_search_call" or "tool_search_output") =>
-                HexId("call_", 32) || (value.Length == 29 && value.StartsWith("call_", StringComparison.Ordinal) &&
-                    value.Skip(5).All(char.IsAsciiLetterOrDigit)),
+            if (!spec.Call || !value.StartsWith("call_", StringComparison.Ordinal)) return false;
+            var tail = value.AsSpan(5);
+            return (tail.Length == 32 && Hex(tail)) ||
+                (tail.Length == 24 && !tail.ContainsAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"));
+        }
+        if (field != "id" || !value.StartsWith(spec.Prefix, StringComparison.Ordinal)) return false;
+        var suffix = value.AsSpan(spec.Prefix.Length);
+        return spec.Shape switch
+        {
+            IdShape.Uuid => IsUuid(suffix),
+            IdShape.Uuid7 => ClientUuid7(suffix),
+            IdShape.Server or IdShape.ServerOrUuid7 when suffix.Length is 48 or 50 => Hex(suffix),
+            IdShape.ServerOrUuid7 => ClientUuid7(suffix),
             _ => false
         };
     }
+
+    // Only verified slugs may keep a short substring. An unknown model with no
+    // match still works. Do not accept arbitrary names that begin with "gpt-".
+    // Source: openai/codex rust-v0.180.0, models-manager/models.json.
+    public static bool IsKnownModel(string value) => value is
+        "codex-auto-review" or "gpt-6.3-astra" or "gpt-6.2-sol" or "gpt-6.2-astra" or "gpt-6-astra"
+        or "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6-sol" or "gpt-6-luna" or "gpt-5.6-sol"
+        or "gpt-5.6-terra" or "gpt-5.6-luna" or "gpt-daybreak-blue-latest" or "gpt-daybreak-red-latest" or "gpt-5.5";
 
     // The Responses API replays opaque state verbatim. Validate structure without
     // decoding it. This is a format check, not proof of who issued the state.
     public static bool IsReplayState(string? kind, JsonElement item, string value)
     {
-        if (kind is not ("reasoning" or "compaction") ||
+        if (!IsReplayItem(kind) ||
             !item.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String ||
             !IsGeneratedId(kind, "id", id.GetString()!)) return false;
         if (kind == "reasoning" && (!item.TryGetProperty("summary", out var summary) ||

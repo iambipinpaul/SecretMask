@@ -6,9 +6,14 @@ namespace SecretMask;
 
 internal static class SecretSources
 {
-    public static string[] Load(string[] files, bool discover)
+    public static string[] Load(string[] files, bool discover) =>
+        Load(files, discover, null).Strict.ToArray();
+
+    public static (HashSet<string> Strict, HashSet<string> Smart) Load(
+        string[] files, bool discover, IReadOnlySet<string>? smartKeys)
     {
         var values = new HashSet<string>(StringComparer.Ordinal);
+        var smart = new HashSet<string>(StringComparer.Ordinal);
         IEnumerable<string> paths = discover ? files.Concat(DiscoverFiles()) : files;
         var options = new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip };
         foreach (var path in paths.Select(Path.GetFullPath).Distinct(StringComparer.Ordinal))
@@ -26,7 +31,7 @@ internal static class SecretSources
                     throw new InvalidDataException("Secret file exceeds 4 MiB.");
                 var json = File.ReadAllText(path, new UTF8Encoding(false, true));
                 using var document = JsonDocument.Parse(json, options);
-                Collect(document.RootElement, values);
+                Collect(document.RootElement, values, smart, smartKeys, "");
             }
             catch (Exception ex) when (ex is JsonException or DecoderFallbackException or InvalidOperationException)
             {
@@ -35,9 +40,9 @@ internal static class SecretSources
             }
         }
 
-        if (values.Count == 0)
+        if (values.Count == 0 && smart.Count == 0)
             throw new InvalidDataException("No usable secret values were found.");
-        return values.ToArray();
+        return (values, smart);
     }
 
     internal static IEnumerable<string> DiscoverFiles()
@@ -96,17 +101,22 @@ internal static class SecretSources
         }
     }
 
-    private static void Collect(JsonElement item, HashSet<string> values)
+    private static void Collect(JsonElement item, HashSet<string> values, HashSet<string> smart,
+        IReadOnlySet<string>? keys, string path)
     {
         switch (item.ValueKind)
         {
             case JsonValueKind.Object:
                 foreach (var property in item.EnumerateObject())
-                    Collect(property.Value, values);
+                {
+                    // Nested objects and flattened .NET keys use the same colon-separated path.
+                    var next = keys is null ? "" : path.Length == 0 ? property.Name : path + ":" + property.Name;
+                    Collect(property.Value, values, smart, next.Length is 0 or > 2048 ? null : keys, next);
+                }
                 break;
             case JsonValueKind.Array:
                 foreach (var child in item.EnumerateArray())
-                    Collect(child, values);
+                    Collect(child, values, smart, null, "");
                 break;
             case JsonValueKind.Number:
                 values.Add(item.GetRawText());
@@ -115,9 +125,11 @@ internal static class SecretSources
                 var value = item.GetString()!;
                 if (!string.IsNullOrWhiteSpace(value))
                 {
-                    values.Add(value);
+                    if (keys != null && SmartMatching.Eligible(path, value, keys)) smart.Add(value);
+                    else values.Add(value);
                     // Also match a literal copy of the original escaped text in a file-read result.
-                    values.Add(item.GetRawText()[1..^1]);
+                    string raw = item.GetRawText()[1..^1];
+                    if (raw != value) values.Add(raw);
                     AddCredentials(value, values);
                 }
                 break;

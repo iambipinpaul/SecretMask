@@ -88,22 +88,26 @@ Only model requests using this provider pass through the gateway. Voice, agent-i
 
 In ChatGPT gateway mode, a stored value like `180` can occur in a client version even when the prompt only says “hi”. The gateway drops matching optional Codex headers, client metadata entries, message IDs with a `msg_` prefix, cache keys and the model discovery version query. It preserves known field names and fixed choices such as `tool_choice: "auto"` only in their expected positions.
 
-Short fragments of up to four characters can overlap with generated IDs. SecretMask keeps a matching identifier intact only in the expected protocol position and format.
+Short fragments of up to four characters can overlap with generated IDs. SecretMask decides what to do using the field's position, item type and ID format. For example, when a PIN appears in a generated `agent_message.id` and in the agent's text, the gateway preserves the ID and masks the text. An `id` inside a tool result is data and receives no such exception.
 
 | Field | Accepted shape for short overlaps |
 |---|---|
 | Account ID | UUID |
+| Agent message | `amsg_` and a UUIDv7 with the standard variant |
 | Additional tools | `at_` and a UUID |
-| Function or custom tool item | `fc_` or `ctc_` and 48 or 50 hexadecimal characters |
+| Function, custom tool, local shell or tool search call | `fc_`, `ctc_`, `lsh_` or `tsc_` and 48 or 50 hexadecimal characters |
+| Tool search result | `tso_` and a UUIDv7 or 48 or 50 hexadecimal characters |
 | Reasoning, compaction, web search or file search | `rs_`, `cmp_`, `ws_` or `fs_` and 48 or 50 hexadecimal characters |
 | Function or custom tool result | `fco_` or `ctco_` and a UUID |
 | Shared call reference | `call_` and either 24 alphanumeric ASCII characters or 32 hexadecimal characters |
 
-A longer match, including a full stored ID, blocks forwarding. An unrecognized matching item or call ID is rejected locally so the gateway never inserts `[SECRET]` into it.
+An unknown ID format with a match, an already masked required ID or a match of five or more characters in a required ID stops the entire request locally with HTTP 422. Retrying the same history can repeat the error. Optional matching message IDs can be dropped. ID syntax is a heuristic. Someone who controls the request could deliberately place a short value inside a correctly formatted ID. The gateway cannot authenticate who generated it.
+
+The catalog follows [Codex's Responses item prefixes](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/models.rs) and [model list](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json). Unknown model names with no matches still pass. A recognized model, service tier or effort can retain a short overlap only in its expected field. A longer match in these settings blocks forwarding. For example, a stored `prio` leaves the requested `priority` tier intact and masks `prio` in a prompt.
 
 Codex needs to replay [reasoning](https://developers.openai.com/api/docs/guides/reasoning) and [compaction](https://developers.openai.com/api/docs/guides/compaction) state unchanged. In a direct input item, a short overlap in `encrypted_content` can pass when the item has the expected ID and a long URL-safe encoded value with valid length and padding. A reasoning item also needs a summary array. These format checks are SecretMask heuristics. They cannot prove that a provider issued the data. A short value in a matching envelope can reach the provider unchanged. A match of five or more characters in that field still blocks the request.
 
-Prompts, summaries and tool output still mask short values, even inside ordinary words and branch names. A sensitive dynamic field name, unsafe numeric substitution or protected signature can still stop the request. API-key mode retains its original checks.
+By default, prompts, summaries and tool output mask short values, even inside ordinary words and branch names. When function arguments or tool results contain a JSON string with escapes, the gateway checks one additional JSON layer. Duplicate fields in Codex requests, sensitive tool names, unsafe numeric substitutions or changes to a proposed local shell action stop forwarding. API-key mode retains its original checks.
 
 ### Permissions and model switching
 
@@ -159,6 +163,28 @@ dotnet run/SecretMask.dll --discover --preview
 
 SecretMask skips appsettings files. It collects nonblank strings and numbers from nested JSON, including arrays, plus common password, key and token fields inside connection strings. It ignores nulls and booleans. Matching is case-sensitive. Short values such as `1` can cause unrelated requests to be blocked. Use `--file` to narrow the scope. The files are reread before each supported request. Old values stay in memory until shutdown to protect replayed chat history. If a tracked file disappears or cannot be parsed, requests stop. Restart after deliberately removing a store. Linked discovery folders and linked source files are unsupported.
 
+### Optional smart matching for public settings
+
+Some development stores mix credentials with public settings. If a UI setting contains `auto`, strict matching also masks the beginning of `automatic`. To avoid that for a specific setting, pass its exact path with `--smart-keys`. Use **configuration key names only**. Process arguments and Feature options can be visible to other users.
+
+Try the included fictional setting in offline preview after building from this checkout.
+
+```sh
+dotnet run/SecretMask.dll --file features/src/secretmask/smart-demo.json --smart-keys Display:Mode --preview
+```
+
+| Input | Strict default | Smart for `Display:Mode` |
+|---|---|---|
+| User message `automatic automation` | `[SECRET]matic [SECRET]mation` | `automatic automation` |
+| User message `password=auto token: auto` | `password=[SECRET] token: [SECRET]` | `password=[SECRET] token: [SECRET]` |
+| Tool result `automatic` | `[SECRET]matic` | `[SECRET]matic` |
+| User message `automatic` with a password also set to `auto` | `[SECRET]matic` | `[SECRET]matic` |
+
+- Paths are case-sensitive and comma-separated, such as `Display:Mode,UI:Theme`. A nested `{"Display":{"Mode":"auto"}}` and a flat `{"Display:Mode":"auto"}` both match. Paths apply across every loaded store. Use `--file` to narrow the scope. Each segment starts with an ASCII letter and can contain letters, numbers, underscores and hyphens.
+- Only the lowercase public values `auto`, `on`, `off`, `low`, `high`, `dark`, `none`, `info`, `warn`, `fast`, `full` and `flex` qualify. Numeric values, arrays, extracted credentials and paths containing common credential indicators such as `Password`, `Token`, `Secret`, `PIN` or `Key` stay strict. A strict source anywhere overrides the same smart value until shutdown, including after rotation.
+- In message text and instructions, a selected value immediately beside an ASCII letter can remain visible. This includes identifiers like `myautopassword`. **Only select paths whose values are public in every loaded store.** Key names cannot prove that a value is safe. Keep strict defaults if unsure.
+- Headers, structured tool data, protected actions and blocking modes keep their strict checks. Codex protocol validation remains separate. Remove the flag and restart to revert. For containers, see [Feature configuration](features/README.md#optional-smart-matching).
+
 ## Connect an API-key client
 
 Run the proxy first. Clients must send their model requests to it. Keep it running while working. To switch to live forwarding, stop it and run the same command **without** `--preview`. For example, to cover the default stores, run `dotnet run/SecretMask.dll --discover`. You can use `--port 5279` to change the port if you also change the client settings. To stop using the proxy, restore your previous client settings and restart the client.
@@ -204,4 +230,12 @@ For the optional app-server test, use a trusted Linux Dev Container with a stand
 
 ```sh
 bash scripts/codex-modes/run.sh "$CONTAINER_NAME"
+```
+
+When reviewing a Codex update, compare both files from the same trusted release against SecretMask's catalog. This offline check reports new or retired prefixes and model names for manual review. It never modifies the gateway rules. Run the masking tests separately to verify ID shapes and content handling.
+
+```sh
+python3 -I scripts/check-codex-catalog.py \
+  "$CODEX_CHECKOUT/codex-rs/protocol/src/models.rs" \
+  "$CODEX_CHECKOUT/codex-rs/models-manager/models.json"
 ```

@@ -101,7 +101,7 @@ def check(binary, root):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     with subprocess.Popen([binary, "--preview", "--chatgpt", "--state-dir", state,
-                           "--discover", "--port", str(port)], cwd=root, env=env,
+                           "--discover", "--smart-keys", "Mode", "--port", str(port)], cwd=root, env=env,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
         try:
             def post(items, route="/v1/responses", raw=None):
@@ -143,6 +143,23 @@ def check(binary, root):
                 assert data["matches"] == sum(text.count(t) for text in samples[:i+1] for t in (CANARY, OTHER, "180", "auto"))
             print(f"PASS  {len(samples)} checkpoints with Git, edits, .NET build/run and HTTP fixture output")
 
+            agent = "amsg_0195a6ce-12d7-7bc3-8151-4191804adabe"
+            mixed = {"service_tier": "auto", "model": "codex-auto-review", "input": [
+                state_item, {"type": "agent_message", "id": agent, "author": "worker", "recipient": "parent",
+                             "content": [{"type": "input_text", "text": "180 " + CANARY}]},
+                {"type": "function_call", "id": "fc_180" + "a" * 47, "name": "fixture",
+                 "arguments": r'{"note":"1\u00380"}', "call_id": "call_180" + "f" * 29},
+                {"type": "function_call_output", "call_id": "call_180" + "f" * 29,
+                 "output": {"id": agent, "service_tier": "auto"}}]}
+            for route in ("/v1/responses", "/v1/responses/compact"):
+                raw = json.dumps(mixed)
+                status, data = post(None, route, raw)
+                assert status == 200 and data["matches"] == 5 and not data["forwarded"]
+                for bad in (raw.replace("agent_message", "unknown"), raw.replace("-7bc3-", "-4bc3-"),
+                            raw.replace(agent, "amsg_" + CANARY), raw.replace("amsg_", "amsg_[SECRET]")):
+                    assert post(None, route, bad)[0] == 422
+            print("PASS  multi-agent replay, escaped arguments, nested IDs and blocked invalid history")
+
             def parallel(i):
                 route = "/v1/responses" if i % 2 == 0 else "/v1/responses/compact"
                 count = i % 7
@@ -164,6 +181,15 @@ def check(binary, root):
             aspire.write_text(json.dumps({"Parameters": {"Other": "new-fixture-key"}}))
             assert post(OTHER + " new-fixture-key")[1]["matches"] == 2
             print("PASS  large request, match cap, invalid requests, store recovery and rotation")
+            assert post("automatic automation token: auto " + CANARY)[1]["matches"] == 2
+            assert post("automatic")[1]["decision"] == "allow"
+            aspire.write_text(json.dumps({"Parameters": {"Password": "matic"}}))
+            assert post("automatic")[1]["matches"] == 2
+            aspire.write_text(json.dumps({"Parameters": {"Connection": "Host=db;Password=auto"}}))
+            assert post("automation")[1]["matches"] == 1
+            aspire.write_text(json.dumps({"Parameters": {"Other": OTHER}}))
+            assert post("automation")[1]["matches"] == 1
+            print("PASS  strict Aspire credential overrides smart .NET setting across rotations")
         finally:
             proc.terminate()
 

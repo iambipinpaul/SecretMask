@@ -17,7 +17,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.8": {}
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.9": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -42,7 +42,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.8": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.9": {
       "mode": "live",
       "configureCodex": true
     }
@@ -65,14 +65,34 @@ Codex supplies its ChatGPT credential to the local gateway, which sends it to th
 
 The filter replaces exact matches in supported outgoing text with `[SECRET]`. It can miss transformed or unregistered secrets. It cannot prevent another process under the same user from reading files. Voice, plugins, tools and other traffic may use separate routes. See [limits](../README.md).
 
-## Choosing a build in 0.1.8
+## Optional smart matching
+
+Version 0.1.9 adds optional smart matching. To try it offline, use these options inside the Feature entry.
+
+```json
+{
+  "mode": "preview",
+  "configureCodex": true,
+  "nativeAot": true,
+  "smartMatching": true,
+  "smartKeys": "Display:Mode"
+}
+```
+
+The default is strict. Setting `smartMatching` to true requires an explicit list of public keys to change matching. With an empty list the gateway stays strict. Separate paths with commas and no spaces. **Never put secret values in Feature options.** Options are baked into the image.
+
+Smart preview adds a fictional `Display:Mode` with the value `auto`. In a direct text request, `automatic automation` gives zero matches and `password=auto token: auto` gives two. Codex can add more context. Live mode reads the container user's stores and ignores the preview fixtures. The same value found under any strict key stays strict, including after rotation.
+
+The [matching rules and limitations](../README.md#optional-smart-matching-for-public-settings) apply to both builds. Use only public settings. Remove these options and rebuild to revert.
+
+## Choosing a build
 
 The default is the existing self-contained .NET build. To use Native AOT, add `"nativeAot": true` to your Feature options and rebuild. This example keeps offline preview enabled.
 
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.8": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.9": {
       "nativeAot": true
     }
   }
@@ -81,11 +101,15 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 
 Both builds support preview, live forwarding, and manual or automatic Codex setup. Keep your existing `mode` and `configureCodex` values when switching. The package contains both builds for Linux x64 and Arm64. Installation checks and copies only the selected binary. If that binary is unavailable or damaged, installation fails.
 
-To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the previous release, pin the full `:0.1.7` tag. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
+To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the previous release, pin the full `:0.1.8` tag. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
 
 ## Upgrading
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
+
+Version 0.1.9 fixes HTTP 422 errors caused by short matches in recognized agent message and tool IDs. It also preserves known model and service tier settings. Strict matching remains the default for text. [Smart matching](#optional-smart-matching) is opt-in for selected public settings.
+
+Version 0.1.8 introduced the optional Native AOT build for Linux x64 and Arm64.
 
 Version 0.1.7 fixes a local HTTP 422 in **Approve for me** when a short stored value such as `auto` overlaps with the ChatGPT reviewer name. The gateway preserves the exact `codex-auto-review` value only in the top-level Codex model field. Matches of five or more characters in that name still block forwarding. Ordinary text masking and checks on the proposed action are unchanged.
 

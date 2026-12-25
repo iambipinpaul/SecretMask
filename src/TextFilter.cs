@@ -11,7 +11,8 @@ internal sealed class SecretIndex(Settings settings)
 {
     readonly Lock gate = new();
     readonly HashSet<string> paths = new(StringComparer.Ordinal);
-    readonly HashSet<string> values = new(StringComparer.Ordinal);
+    readonly HashSet<string> strict = new(StringComparer.Ordinal);
+    readonly HashSet<string> smart = new(StringComparer.Ordinal);
     TextFilter? current;
 
     public TextFilter Refresh()
@@ -24,14 +25,19 @@ internal sealed class SecretIndex(Settings settings)
                 if (!paths.IsSubsetOf(found)) throw new InvalidDataException("A store disappeared.");
                 paths.UnionWith(found);
             }
-            var read = SecretSources.Load([.. settings.Files, .. paths], false);
-            if (current is null || !values.IsSupersetOf(read))
+            var read = SecretSources.Load([.. settings.Files, .. paths], false, settings.Block ? null : settings.SmartKeys);
+            if (current is null || !strict.IsSupersetOf(read.Strict) || !smart.IsSupersetOf(read.Smart))
             {
-                var next = values.Union(read, StringComparer.Ordinal).ToArray();
-                if (next.Length > 16_384 || next.Sum(x => (long)x.Length) > 4_194_304)
+                // A previous smart term may become a credential, even when the
+                // set of distinct values has not changed. Never downgrade it.
+                var next = strict.Union(read.Strict, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+                var eligible = smart.Union(read.Smart, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+                eligible.ExceptWith(next);
+                if (next.Count + eligible.Count > 16_384 || next.Concat(eligible).Sum(x => (long)x.Length) > 4_194_304)
                     throw new InvalidDataException("Secret index exceeds local limits.");
-                var filter = new TextFilter(next);
-                values.UnionWith(read);
+                var filter = new TextFilter(next.Concat(eligible), eligible);
+                strict.UnionWith(read.Strict);
+                smart.UnionWith(read.Smart);
                 current = filter;
             }
             return current;
@@ -39,7 +45,7 @@ internal sealed class SecretIndex(Settings settings)
     }
 }
 
-internal enum Rejection { UnsafeMatch, MediaField, UnsupportedItem, RemoteTool, PropertyName, ProtectedField, NumericValue, Header, Identifier, DamagedId, AmbiguousItem, ReplayState, Review }
+internal enum Rejection { UnsafeMatch, MediaField, UnsupportedItem, RemoteTool, PropertyName, ProtectedField, NumericValue, Header, Identifier, ProtectedIdentifier, DamagedId, AmbiguousItem, ReplayState, Review }
 internal sealed class UnsafePayload(Rejection reason = Rejection.UnsafeMatch) : Exception
 {
     public Rejection Reason { get; } = reason;
@@ -52,10 +58,12 @@ internal sealed class TextFilter
     readonly SearchValues<string> search;
     readonly SearchValues<string>? longSearch;
     readonly Dictionary<char, string[]> byFirst;
+    readonly IReadOnlySet<string>? smart;
     public bool HasShortValues { get; }
 
-    public TextFilter(IEnumerable<string> literals)
+    public TextFilter(IEnumerable<string> literals, IReadOnlySet<string>? smart = null)
     {
+        this.smart = smart?.Count > 0 ? smart : null;
         // A file displayed in a tool result may contain JSON escapes inside a text field.
         var terms = new HashSet<string>(StringComparer.Ordinal);
         foreach (var value in literals)
@@ -82,42 +90,73 @@ internal sealed class TextFilter
     // must never hide an overlapping longer secret.
     bool HasLongMatch(string value) => longSearch is not null && value.AsSpan().IndexOfAny(longSearch) >= 0;
 
-    string Replace(string text, ref int matches)
+    // Only an explicit prose field can use the word rule. Contains() stays
+    // strict for keys, headers, protocol validation and automatic approvals.
+    (int Index, int Length) Find(string text, int offset, bool prose)
     {
-        int offset = 0;
-        StringBuilder? result = null;
         while (text.AsSpan(offset).IndexOfAny(search) is >= 0 and var index)
         {
-            result ??= new StringBuilder();
-            result.Append(text, offset, index).Append(Mask);
             offset += index;
-            // Select the longest value at this position, so a shorter key can't expose its suffix.
-            var match = byFirst[text[offset]].First(s => text.AsSpan(offset).StartsWith(s, StringComparison.Ordinal));
-            offset += match.Length;
+            foreach (var term in byFirst[text[offset]])
+            {
+                if (!text.AsSpan(offset).StartsWith(term, StringComparison.Ordinal)) continue;
+                if (prose && smart != null && smart.Contains(term) &&
+                    ((offset > 0 && char.IsAsciiLetter(text[offset - 1])) ||
+                     (offset + term.Length < text.Length && char.IsAsciiLetter(text[offset + term.Length]))))
+                    continue;
+                return (offset, term.Length);
+            }
+            // Do not jump past another secret starting inside an ignored word.
+            offset++;
+        }
+        return (-1, 0);
+    }
+
+    string Replace(string text, ref int matches, bool prose = false)
+    {
+        int before = matches;
+        int offset = 0;
+        StringBuilder? result = null;
+        while (Find(text, offset, prose) is (>= 0, _) and var match)
+        {
+            result ??= new StringBuilder();
+            result.Append(text, offset, match.Index - offset).Append(Mask);
+            offset = match.Index + match.Length;
             if (++matches > 100_000) throw new UnsafePayload();
         }
         if (result is null) return text;
         string masked = result.Append(text, offset, text.Length - offset).ToString();
-        if (Contains(masked)) throw new UnsafePayload();
-        return masked;
+        if (Find(masked, 0, prose).Index < 0) return masked;
+        // Masking a neighbor can turn an embedded word into a standalone value.
+        // Rescan the original strictly once, retaining the final safety check.
+        if (!prose) throw new UnsafePayload();
+        matches = before;
+        return Replace(text, ref matches);
     }
 
-    public Filtered Filter(byte[] body, bool codex = false)
+    static JsonDocument ParseRequest(byte[] body, bool codex)
     {
-        using var doc = JsonDocument.Parse(body);
+        // Decide the policy from the same unambiguous keys that will be forwarded.
+        try { return JsonDocument.Parse(body, new JsonDocumentOptions { AllowDuplicateProperties = !codex }); }
+        catch (JsonException) when (codex) { throw new UnsafePayload(Rejection.AmbiguousItem); }
+    }
+
+    public Filtered Filter(byte[] body, bool codex = false, bool allowSmart = true)
+    {
+        using var doc = ParseRequest(body, codex);
         if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new UnsafePayload();
         if (codex) CodexProtocol.CheckReview(doc.RootElement, this);
         using var output = new MemoryStream();
         int matches = 0;
         using (var writer = new Utf8JsonWriter(output, new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-            Write(doc.RootElement, writer, ref matches, Part.Request, codex);
+            Write(doc.RootElement, writer, ref matches, Part.Request, codex, allowSmart && smart != null);
         bool stream = doc.RootElement.TryGetProperty("stream", out var value) && value.ValueKind == JsonValueKind.True;
         return new(matches == 0 ? body : output.ToArray(), matches, stream);
     }
 
     // A tool may declare an argument called "attachments" without sending any files.
     // Follow only schema edges. Defaults, examples and tool results remain ordinary data.
-    enum Part { Data, Request, Input, Content, Summary, ClientMetadata, Tool, Schema, Properties, Definitions, Reasoning, TextOptions }
+    enum Part { Data, Request, Input, Content, Summary, ClientMetadata, Tool, Schema, Properties, Definitions, Reasoning, TextOptions, ChatMessage, ChatContent }
 
     static Part Child(Part parent, JsonElement item, JsonProperty field)
     {
@@ -128,6 +167,8 @@ internal sealed class TextFilter
             return (parent, field.Name) switch
             {
                 (Part.Request, "input") => Part.Input,
+                (Part.Request, "messages") => Part.ChatMessage,
+                (Part.ChatMessage, "content") => Part.ChatContent,
                 (Part.Request, "tools") => Part.Tool,
                 (Part.Input, "content") => Part.Content,
                 (Part.Input, "summary") when HasType("reasoning") => Part.Summary,
@@ -160,9 +201,15 @@ internal sealed class TextFilter
             or "parallel_tool_calls" or "stream" or "store" or "reasoning" or "text" or "include"
             or "client_metadata" or "prompt_cache_key" or "service_tier",
         Part.Input when name == "input" => kind == "custom_tool_call",
+        Part.Input when name is "author" or "recipient" => kind == "agent_message",
+        Part.Input when name == "phase" => kind == "message",
+        Part.Input when name == "execution" => kind is "tool_search_call" or "tool_search_output",
+        Part.Input when name == "namespace" => kind is "function_call" or "custom_tool_call"
+            or "function_call_output" or "custom_tool_call_output",
         Part.Input => name is "id" or "type" or "role" or "content" or "output" or "call_id"
             or "name" or "arguments" or "tools" or "status" or "summary" or "encrypted_content",
-        Part.Content or Part.Summary => name is "type" or "text",
+        Part.Content => name is "type" or "text" or "encrypted_content",
+        Part.Summary => name is "type" or "text",
         Part.Reasoning => name is "effort" or "summary" or "context",
         Part.TextOptions => name is "verbosity" or "format",
         Part.Tool => name is "name" or "description" or "type" or "parameters" or "strict" or "tools",
@@ -171,33 +218,170 @@ internal sealed class TextFilter
         _ => false
     };
 
-    static bool ProtocolLiteral(Part part, string name, string value) => (part, name) switch
-    {
-        // ChatGPT can route approval checks to this fixed model independently
-        // of the selected chat model. Never generalize this to arbitrary slugs.
-        (Part.Request, "model") => value == "codex-auto-review",
-        (Part.Request, "tool_choice") => value is "auto" or "none" or "required",
-        (Part.Reasoning, "context") => value == "all_turns",
-        (Part.Reasoning, "summary") => value is "auto" or "concise" or "detailed",
-        (Part.Reasoning, "effort") => value is "none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max" or "ultra" or "persistent",
-        (Part.TextOptions, "verbosity") => value is "low" or "medium" or "high",
-        (Part.Input, "role") => value is "user" or "assistant" or "developer" or "system",
-        (Part.Input, "type") => value is "message" or "function_call" or "function_call_output"
-            or "custom_tool_call" or "custom_tool_call_output" or "additional_tools" or "reasoning" or "compaction"
-            or "web_search_call" or "file_search_call" or "tool_search_call" or "tool_search_output",
-        (Part.Content, "type") => value is "input_text" or "output_text",
-        (Part.Summary, "type") => value == "summary_text",
-        (Part.Tool, "type") => value is "function" or "namespace",
-        (Part.Schema, "type") => value is "string" or "number" or "integer" or "array" or "object" or "boolean" or "null",
-        _ => false
-    };
+    // Keep structural vocabulary distinct from variables. A name or a familiar
+    // value inside an arbitrary tool result must never select a protocol rule.
+    enum Handling { Text, Optional, Id, State, Literal, Setting, Protected, Arguments, Result }
 
-    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex)
+    static Handling Policy(Part part, string? kind, JsonElement item, string name, string value)
+    {
+        if (part == Part.Input)
+        {
+            if (name == "id" && CodexProtocol.IsOptionalMessageId(kind, item, value)) return Handling.Optional;
+            if (name is "id" or "call_id") return Handling.Id;
+            if (name == "encrypted_content" && CodexProtocol.IsReplayItem(kind)) return Handling.State;
+            if (name == "arguments" && kind is "function_call" or "tool_search_call") return Handling.Arguments;
+            if (name == "output" && kind is "function_call_output" or "custom_tool_call_output") return Handling.Result;
+        }
+
+        return (part, name) switch
+        {
+            (Part.Request, "prompt_cache_key") or (Part.ClientMetadata, _) => Handling.Optional,
+            (Part.Request, "model") => Option(CodexProtocol.IsKnownModel(value)),
+            (Part.Request, "service_tier") => Option(value is "auto" or "default" or "flex" or "priority" or "fast" or "scale"),
+            (Part.Request, "tool_choice") => Option(value is "auto" or "none" or "required"),
+            (Part.Reasoning, "context") => Option(value == "all_turns"),
+            (Part.Reasoning, "summary") => Option(value is "auto" or "concise" or "detailed"),
+            (Part.Reasoning, "effort") => Option(value is "none" or "minimal" or "low" or "medium" or "high"
+                or "xhigh" or "max" or "ultra" or "persistent"),
+            (Part.TextOptions, "verbosity") => Option(value is "low" or "medium" or "high"),
+            (Part.Input, "status") when CodexProtocol.IsInputType(kind ?? "") =>
+                Option(value is "completed" or "in_progress" or "incomplete" or "failed"),
+            (Part.Input, "execution") when kind is "tool_search_call" or "tool_search_output" =>
+                Option(value is "client" or "server"),
+            (Part.Input, "phase") when kind == "message" => Option(value is "commentary" or "partial_answer" or "final_answer"),
+            (Part.Input, "role") => Fixed(value is "user" or "assistant" or "developer" or "system"),
+            (Part.Input, "type") => Fixed(CodexProtocol.IsInputType(value)),
+            (Part.Content, "type") => Fixed(value is "input_text" or "output_text" or "reasoning_text" or "text" or "encrypted_content"),
+            (Part.Summary, "type") => Fixed(value == "summary_text"),
+            (Part.Tool, "type") => Fixed(value is "function" or "namespace"),
+            (Part.Schema, "type") => Fixed(value is "string" or "number" or "integer" or "array" or "object" or "boolean" or "null"),
+            (Part.Tool or Part.Input, "name" or "namespace") => Handling.Protected,
+            _ => Handling.Text
+        };
+
+        static Handling Option(bool known) => known ? Handling.Setting : Handling.Protected;
+        static Handling Fixed(bool known) => known ? Handling.Literal : Handling.Protected;
+    }
+
+    // Returns true when this field was emitted intact, rewritten, or omitted.
+    // All other values go through the regular recursive content scanner.
+    bool WriteControl(JsonElement item, JsonProperty field, Part part, string? kind,
+        Utf8JsonWriter writer, ref int matches)
+    {
+        string name = field.Name;
+        if (field.Value.ValueKind != JsonValueKind.String)
+        {
+            if (part == Part.Input && (name is "id" or "call_id") && field.Value.ValueKind != JsonValueKind.Null)
+                throw new UnsafePayload(Rejection.Identifier);
+            return false;
+        }
+        var value = field.Value.GetString()!;
+        var policy = Policy(part, kind, item, name, value);
+        switch (policy)
+        {
+            case Handling.Text:
+                return false;
+            case Handling.Optional:
+                if (part == Part.Input && value.Contains(Mask, StringComparison.Ordinal))
+                    throw new UnsafePayload(Rejection.DamagedId);
+                if (!Contains(value) && !(part == Part.ClientMetadata && Contains(name))) return false;
+                if (++matches > 100_000) throw new UnsafePayload();
+                return true;
+            case Handling.Id:
+                if (value.Contains(Mask, StringComparison.Ordinal)) throw new UnsafePayload(Rejection.DamagedId);
+                if (HasLongMatch(value)) throw new UnsafePayload(Rejection.ProtectedIdentifier);
+                if (Contains(value) && !CodexProtocol.IsGeneratedId(kind, name, value))
+                    throw new UnsafePayload(Rejection.Identifier);
+                break;
+            case Handling.State:
+                if (value.Contains(Mask, StringComparison.Ordinal) || HasLongMatch(value) ||
+                    (Contains(value) && !CodexProtocol.IsReplayState(kind, item, value)))
+                    throw new UnsafePayload(Rejection.ReplayState);
+                break;
+            case Handling.Literal:
+                // Fixed public vocabulary such as "function_call_output".
+                break;
+            case Handling.Setting:
+                if (HasLongMatch(value)) throw new UnsafePayload(Rejection.ProtectedField);
+                break;
+            case Handling.Protected:
+                if (Contains(value) || value.Contains(Mask, StringComparison.Ordinal))
+                    throw new UnsafePayload(Rejection.ProtectedField);
+                break;
+            case Handling.Arguments:
+            case Handling.Result:
+                return WriteEmbeddedJson(name, value, policy, writer, ref matches);
+            default:
+                throw new UnsafePayload();
+        }
+        writer.WriteString(name, value);
+        return true;
+    }
+
+    // A function argument or tool result can itself be a JSON document.
+    // Decode one layer without granting protocol exceptions to the inner data.
+    bool WriteEmbeddedJson(string name, string value, Handling policy, Utf8JsonWriter writer, ref int matches)
+    {
+        if (!value.Contains('\\') && (policy == Handling.Result || !Contains(value))) return false;
+        if (value.AsSpan().TrimStart() is not ['{' or '[' or '"', ..]) return false;
+        JsonDocument document;
+        try { document = JsonDocument.Parse(value, new JsonDocumentOptions { AllowDuplicateProperties = false }); }
+        catch (JsonException) when (policy == Handling.Result && !HasUnicodeEscape(value))
+        {
+            // A log line or terminal transcript beginning with '[' is plain text.
+            return false;
+        }
+        catch (JsonException) { throw new UnsafePayload(Rejection.AmbiguousItem); }
+        using var data = document;
+        using var buffer = new MemoryStream();
+        int before = matches;
+        using (var inner = new Utf8JsonWriter(buffer, new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            Write(data.RootElement, inner, ref matches, Part.Data, codex: false);
+        if (matches == before)
+        {
+            if (Contains(value)) throw new UnsafePayload(Rejection.ProtectedField);
+            return false;
+        }
+        var result = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length));
+        if (Contains(result)) throw new UnsafePayload();
+        writer.WriteString(name, result);
+        return true;
+    }
+
+    static bool HasUnicodeEscape(ReadOnlySpan<char> text)
+    {
+        while (text.IndexOf("\\u", StringComparison.Ordinal) is >= 0 and var index)
+        {
+            text = text[(index + 2)..];
+            if (text.Length >= 4 && !text[..4].ContainsAnyExcept("0123456789abcdefABCDEF")) return true;
+        }
+        return false;
+    }
+
+    static bool IsProse(Part part, JsonElement item, string name)
+    {
+        if (part == Part.Request) return name is "input" or "instructions";
+        if (part is not (Part.Input or Part.Content or Part.ChatMessage or Part.ChatContent)) return false;
+        if (item.TryGetProperty("role", out var role) && (role.ValueKind != JsonValueKind.String ||
+            role.GetString() is not ("user" or "assistant" or "system" or "developer"))) return false;
+        if (!item.TryGetProperty("type", out var type))
+            return (part is Part.Input or Part.ChatMessage) && name == "content" && role.ValueKind == JsonValueKind.String;
+        if (type.ValueKind != JsonValueKind.String) return false;
+        return part switch
+        {
+            Part.Input => name == "content" && type.GetString() is "message" or "agent_message",
+            Part.Content or Part.ChatContent => name == "text" && type.GetString() is "input_text" or "output_text" or "text",
+            _ => false
+        };
+    }
+
+    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex, bool allowSmart = false)
     {
         switch (item.ValueKind)
         {
             case JsonValueKind.Object:
-                string? kind = codex && part == Part.Input ? CodexProtocol.ItemType(item) : null;
+                string? kind = codex && part == Part.Input && item.TryGetProperty("type", out var type)
+                    && type.ValueKind == JsonValueKind.String ? type.GetString() : null;
                 writer.WriteStartObject();
                 foreach (var p in item.EnumerateObject())
                 {
@@ -207,54 +391,32 @@ internal sealed class TextFilter
                         throw new UnsafePayload(Rejection.MediaField);
                     if (p.NameEquals("type") && p.Value.ValueKind == JsonValueKind.String)
                     {
+                        if (codex && p.Value.ValueEquals("image_generation_call")) throw new UnsafePayload(Rejection.UnsupportedItem);
                         if (p.Value.ValueEquals("mcp")) throw new UnsafePayload(Rejection.RemoteTool);
                         if (p.Value.GetString() is "input_image" or "image" or "image_url" or "input_audio" or "audio"
                             or "input_file" or "file" or "document" or "computer_screenshot")
                             throw new UnsafePayload(Rejection.UnsupportedItem);
                     }
-                    if (codex && p.Value.ValueKind == JsonValueKind.String)
-                    {
-                        var value = p.Value.GetString()!;
-                        // These optional fields cannot use a text placeholder as a valid identifier.
-                        if ((part == Part.ClientMetadata && (Contains(p.Name) || Contains(value))) ||
-                            (part == Part.Input && p.Name == "id" && value.StartsWith("msg_", StringComparison.Ordinal) && Contains(value)) ||
-                            (part == Part.Request && p.Name == "prompt_cache_key" && Contains(value)))
-                        {
-                            if (++matches > 100_000) throw new UnsafePayload();
-                            continue;
-                        }
-                        if (part == Part.Input && p.Name is "id" or "call_id")
-                        {
-                            if (value.Contains(Mask, StringComparison.Ordinal))
-                                throw new UnsafePayload(Rejection.DamagedId);
-                            if (Contains(value) && (!CodexProtocol.IsGeneratedId(kind, p.Name, value) || HasLongMatch(value)))
-                                throw new UnsafePayload(Rejection.Identifier);
-                            writer.WriteString(p.Name, value);
-                            continue;
-                        }
-                        if (part == Part.Input && p.NameEquals("encrypted_content") && kind is "reasoning" or "compaction")
-                        {
-                            if (value.Contains(Mask, StringComparison.Ordinal) ||
-                                (Contains(value) && (!CodexProtocol.IsReplayState(kind, item, value) || HasLongMatch(value))))
-                                throw new UnsafePayload(Rejection.ReplayState);
-                            writer.WriteString(p.Name, value);
-                            continue;
-                        }
-                        if (ProtocolLiteral(part, p.Name, value))
-                        {
-                            if ((part is Part.Reasoning or Part.TextOptions || p.NameEquals("model")) && HasLongMatch(value))
-                                throw new UnsafePayload(Rejection.ProtectedField);
-                            writer.WriteString(p.Name, value);
-                            continue;
-                        }
-                    }
-                    if (!(codex && ProtocolName(part, kind, p.Name)) && Contains(p.Name))
+                    if (!(codex && ProtocolName(part, kind, p.Name)) && Contains(p.Name)
+                        && !(codex && part == Part.ClientMetadata && p.Value.ValueKind == JsonValueKind.String))
                         throw new UnsafePayload(Rejection.PropertyName);
+                    if (codex && WriteControl(item, p, part, kind, writer, ref matches)) continue;
                     writer.WritePropertyName(p.Name);
                     int before = matches;
-                    Write(p.Value, writer, ref matches, Child(part, item, p), codex);
+                    if (allowSmart && p.Value.ValueKind == JsonValueKind.String && IsProse(part, item, p.Name))
+                        writer.WriteStringValue(Replace(p.Value.GetString()!, ref matches, prose: true));
+                    else
+                    {
+                        var child = Child(part, item, p);
+                        bool smartChild = allowSmart &&
+                            (child is not (Part.Content or Part.ChatContent) || IsProse(part, item, p.Name));
+                        Write(p.Value, writer, ref matches, child, codex, smartChild);
+                    }
                     if (codex && before != matches && (part == Part.Reasoning && p.Name is "context" or "effort" or "summary"
-                        || part == Part.TextOptions && p.Name == "verbosity"))
+                        || part == Part.TextOptions && p.Name == "verbosity"
+                        || part == Part.Request && p.Name is "service_tier" or "tool_choice"
+                        || part == Part.Input && (p.Name is "encrypted_function_args" or "status" or "phase" or "execution"
+                            || kind == "local_shell_call" && p.Name == "action")))
                         throw new UnsafePayload(Rejection.ProtectedField);
                     if (!declaration && before != matches && p.Name is "model" or "type" or "signature" or "encrypted_content" or "thinking")
                         throw new UnsafePayload(Rejection.ProtectedField);
@@ -264,7 +426,11 @@ internal sealed class TextFilter
             case JsonValueKind.Array:
                 writer.WriteStartArray();
                 foreach (var child in item.EnumerateArray())
-                    Write(child, writer, ref matches, child.ValueKind == JsonValueKind.Object ? part : Part.Data, codex);
+                {
+                    if (codex && part == Part.Input && child.ValueKind == JsonValueKind.Array)
+                        throw new UnsafePayload(Rejection.AmbiguousItem);
+                    Write(child, writer, ref matches, child.ValueKind == JsonValueKind.Object ? part : Part.Data, codex, allowSmart);
+                }
                 writer.WriteEndArray();
                 break;
             case JsonValueKind.String:

@@ -54,9 +54,10 @@ internal sealed partial class Proxy
                 Rejection.ProtectedField => "Secret matched a protected protocol field.",
                 Rejection.NumericValue => "Secret matched a numeric value that cannot be replaced with text.",
                 Rejection.Header => "Repeated or sensitive request header.",
-                Rejection.Identifier => "A stored value matches an unrecognized or protected Codex ID.",
+                Rejection.Identifier => "A Codex ID has an unexpected format or a short match in an unrecognized field.",
+                Rejection.ProtectedIdentifier => "A Codex ID contains a protected value of five or more characters.",
                 Rejection.DamagedId => "A Codex ID already contains a mask. Retry in a new chat.",
-                Rejection.AmbiguousItem => "A Codex item has duplicate protocol fields.",
+                Rejection.AmbiguousItem => "Malformed Codex input or duplicate JSON fields.",
                 Rejection.ReplayState => "Encrypted reasoning or compaction state cannot be safely replayed.",
                 Rejection.Review => "Cannot preserve the planned action and decision schema for automatic review. Check the action manually.",
                 _ => "Request cannot be safely masked."
@@ -162,8 +163,9 @@ internal sealed partial class Proxy
             await Relay(ctx, message);
             return;
         }
-        var result = filter.Filter(input.ToArray(), codex: chatGpt);
-        bool block = result.Matches > 0 && (settings.Block || (anthropic && !settings.MaskAnthropic));
+        bool strictBlock = settings.Block || (anthropic && !settings.MaskAnthropic);
+        var result = filter.Filter(input.ToArray(), codex: chatGpt, allowSmart: !strictBlock);
+        bool block = result.Matches > 0 && strictBlock;
         if (settings.Preview)
         {
             string decision = block ? "block" : result.Matches > 0 ? "mask" : "allow";

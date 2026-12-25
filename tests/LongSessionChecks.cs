@@ -17,6 +17,7 @@ internal static class LongSessionChecks
         string original = File.ReadAllText(source);
         var history = new List<object>();
         var expectedRefs = new List<string>();
+        var expectedAgents = new List<string>();
         var expectedState = new List<string>();
         string State(int step) => string.Concat(Enumerable.Repeat("A1-b_c90Z180auto", 14)) + step.ToString("x4");
         string Request() => JsonSerializer.Serialize(new { input = history.ToArray(), tool_choice = "auto" });
@@ -31,6 +32,8 @@ internal static class LongSessionChecks
             using var doc = JsonDocument.Parse(r.Body);
             var items = doc.RootElement.GetProperty("input").EnumerateArray().ToArray();
             if (items.Length != history.Count ||
+                !items.Where(i => i.GetProperty("type").ValueEquals("agent_message"))
+                    .Select(i => i.GetProperty("id").GetString()).SequenceEqual(expectedAgents) ||
                 !items.Where(i => i.TryGetProperty("call_id", out _)).Select(i => i.GetProperty("call_id").GetString()).SequenceEqual(expectedRefs) ||
                 !items.Where(i => i.TryGetProperty("encrypted_content", out _)).Select(i => i.GetProperty("encrypted_content").GetString()).SequenceEqual(expectedState))
                 throw new Exception($"History order or replay state changed at checkpoint {checkedTurns}.");
@@ -60,6 +63,13 @@ internal static class LongSessionChecks
                     await Verify(Route);
                 }
                 history.Add(new { type = "message", role = "user", content = $"étape {turn} — {Old} {Dotnet}" });
+                foreach (string worker in new[] { "first", "second" })
+                {
+                    string id = $"amsg_0195a6ce-12d7-7bc3-8151-180{expectedAgents.Count:x2}{turn:x7}";
+                    expectedAgents.Add(id);
+                    history.Add(new { type = "agent_message", id, author = worker, recipient = "parent",
+                        content = new[] { new { type = "input_text", text = Old + " " + Dotnet } } });
+                }
                 string state = State(turn);
                 expectedState.Add(state);
                 history.Add(new { type = "reasoning", id = "rs_180" + turn.ToString("x47"), encrypted_content = state,
@@ -81,6 +91,7 @@ internal static class LongSessionChecks
                     await Verify(Route + "/compact");
                     // A synthetic compacted window starts the next group of turns.
                     history.Clear();
+                    expectedAgents.Clear();
                     expectedRefs.Clear();
                     expectedState.Clear();
                     history.Add(new { type = "compaction", id = "cmp_180" + turn.ToString("x47"), encrypted_content = state });
@@ -91,7 +102,7 @@ internal static class LongSessionChecks
                 }
             }
             check(completedTools == 120 && compacted == 4 && checkedTurns == 69,
-                "60 turns, 120 tool results, 4 compactions, rotation and recovery preserve all 69 successful checkpoints");
+                "60 turns, 120 agent messages, 120 tool results, 4 compactions, rotation and recovery preserve all 69 successful checkpoints");
 
             string Review(string action, string decision = "allow", string label = "Planned action JSON:")
             {
