@@ -1,0 +1,18 @@
+{
+  "id": "secretmask",
+  "version": "0.1.0",
+  "name": "SecretMask offline preview",
+  "description": "Start a loopback-only SecretMask gateway with two fictional values for a local Codex test.",
+  "options": {
+    "configureCodex": {
+      "type": "boolean",
+      "default": true,
+      "description": "Create a Codex provider config only in an empty container profile. Never overwrite an existing file."
+    }
+  },
+  "init": true,
+  "containerEnv": {
+    "CODEX_CA_CERTIFICATE": "/usr/local/share/secretmask/ca.crt"
+  },
+  "postStartCommand": ["/usr/local/bin/secretmask-preview", "start"]
+}

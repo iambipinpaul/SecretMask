@@ -2,6 +2,8 @@
 
 SecretMask is a .NET 10 proxy for local development. It checks outgoing model text against values from your .NET and Aspire secret files. Your app keeps using the originals. A local Codex session can use the ChatGPT gateway with its existing sign-in. A separate API-key mode supports OpenAI and Anthropic.
 
+**[Private Dev Container Feature](features/README.md)** — Start a self-contained Linux preview with two fictional values on x64 or Arm64. It leaves real secret stores alone and sends no model requests upstream.
+
 | Mode | Address | Authentication |
 | --- | --- | --- |
 | [Codex with ChatGPT sign-in](#codex-with-chatgpt-sign-in) | `https://127.0.0.1:5279/v1` | Codex supplies your ChatGPT credential. A helper supplies a separate local gateway key. |

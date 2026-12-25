@@ -1,0 +1,14 @@
+{
+  "preview": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "remoteUser": "vscode",
+    "features": { "secretmask": {} },
+    "waitFor": "postStartCommand"
+  },
+  "manual": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "configureCodex": false } },
+    "waitFor": "postStartCommand"
+  }
+}

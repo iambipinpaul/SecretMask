@@ -14,3 +14,4 @@ Development.json
 *.crt
 *.pfx
 *.pem
+/features/src/secretmask/checksums.txt

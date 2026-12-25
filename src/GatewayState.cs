@@ -68,7 +68,11 @@ internal sealed class GatewayState : IDisposable
         var command = Environment.ProcessPath ?? throw new InvalidOperationException();
         var args = new List<string>();
         if (Path.GetFileNameWithoutExtension(command).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            args.Add(typeof(Program).Assembly.Location);
+        {
+            string dll = Path.Combine(AppContext.BaseDirectory, typeof(Program).Assembly.GetName().Name + ".dll");
+            if (!File.Exists(dll)) throw new InvalidOperationException();
+            args.Add(dll);
+        }
         args.AddRange(["gateway-key", "--state-dir", dir]);
         return $$"""
             # Review before merging. Use the public ca.crt in CODEX_CA_CERTIFICATE.

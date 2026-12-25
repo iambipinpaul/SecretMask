@@ -1,0 +1,65 @@
+"""Check a fresh SecretMask preview inside the example dev container, without ChatGPT sign-in."""
+import http.client
+import json
+import os
+from pathlib import Path
+import ssl
+import subprocess
+import tempfile
+import tomllib
+
+def check(test, what):
+    if not test:
+        raise SystemExit("Failed: " + what)
+    print("PASS  " + what)
+
+check(os.getuid() != 0, "running as the development user")
+preview = ["/usr/local/bin/secretmask-preview"]
+subprocess.run(preview + ["status"], check=True)
+state = Path.home() / ".local/share/secretmask-preview/state"
+before = (state / "ca.crt").read_bytes()
+subprocess.run(preview + ["start"], check=True)
+check((state / "ca.crt").read_bytes() == before, "repeated startup kept the certificate")
+config = Path(os.getenv("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
+settings = tomllib.loads(config.read_text())
+provider = settings["model_providers"]["secretmask-chatgpt"]
+check(settings["model_provider"] == "secretmask-chatgpt" and
+      provider["base_url"] == "https://127.0.0.1:5279/v1" and
+      provider["requires_openai_auth"] and not provider["supports_websockets"],
+      "container profile points to the HTTPS gateway")
+export = provider["gateway_oauth"]["credential_export"]
+command = ["/usr/local/bin/secretmask", "gateway-key", "--state-dir", str(state)]
+check([export["command"], *export["args"]] == command, "credential helper uses the self-contained executable")
+key = subprocess.check_output(command, text=True).strip()
+tls = ssl.create_default_context(cafile=os.environ["CODEX_CA_CERTIFICATE"])
+samples = ["pear-demo-4827", "sample-local-only-7298"]
+
+def request(prompt, stream=False, authorized=True):
+    headers = {"Content-Type": "application/json"}
+    if authorized:
+        headers["X-SecretMask-Key"] = "Bearer " + key
+    body = {"input": prompt, "stream": stream,
+            "tools": [{"type": "function", "parameters": {"properties": {"attachments": {"type": "array"}}}}]}
+    conn = http.client.HTTPSConnection("127.0.0.1", 5279, context=tls, timeout=10)
+    try:
+        conn.request("POST", "/v1/responses", json.dumps(body), headers)
+        response = conn.getresponse()
+        return response.status, response.read().decode()
+    finally:
+        conn.close()
+
+check(request("hello", authorized=False)[0] == 401, "missing local key rejected")
+for prompt, decision, count in [("Test " + " and ".join(samples), "mask", 2), ("hello", "allow", 0)]:
+    status, body = request(prompt)
+    check(status == 200 and json.loads(body) == {"preview": True, "forwarded": False,
+          "decision": decision, "matches": count}, f"offline decision {decision}, {count} matches")
+status, body = request("Test " + " and ".join(samples), stream=True)
+check(status == 200 and "response.completed" in body and "Matches: 2." in body
+      and not any(item in body for item in samples), "streaming preview returned only the result")
+with tempfile.TemporaryDirectory() as tmp:
+    existing = Path(tmp) / "config.toml"
+    original = 'model_provider = "original"\n'
+    existing.write_text(original)
+    result = subprocess.run(preview + ["start"], env={**os.environ, "CODEX_HOME": tmp}, capture_output=True)
+    check(result.returncode != 0 and b"configuration differs" in result.stderr and existing.read_text() == original,
+          "conflicting configuration refused and left intact")
