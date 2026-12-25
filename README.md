@@ -209,3 +209,11 @@ For the optional app-server test, use a trusted Linux Dev Container with a stand
 ```sh
 bash scripts/codex-modes/run.sh "$CONTAINER_NAME"
 ```
+
+When reviewing a Codex update, compare both files from the same trusted release against SecretMask's catalog. This offline check reports new or retired prefixes and model names for manual review. It never modifies the gateway rules. Run the masking tests separately to verify ID shapes and content handling.
+
+```sh
+python3 -I scripts/check-codex-catalog.py \
+  "$CODEX_CHECKOUT/codex-rs/protocol/src/models.rs" \
+  "$CODEX_CHECKOUT/codex-rs/models-manager/models.json"
+```

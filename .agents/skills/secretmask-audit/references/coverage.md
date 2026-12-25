@@ -14,6 +14,9 @@ Use these as starting points. Inspect the current tree, changed files and actual
 
 ## Choosing additional evidence
 
+- Compare `ResponseItem::id_prefix` and model slugs from the same trusted Codex tag. Run `python3 -I scripts/check-codex-catalog.py <models.rs> <models.json>` using `codex-rs/protocol/src/models.rs` and `codex-rs/models-manager/models.json`. The script flags drift for review and never expands the policy. If either file or the parser is unavailable, compare manually and record the limitation.
+- Check `tests/ProtocolPolicyChecks.cs` and `tests/LongSessionChecks.cs` for multi-agent replay. For each changed item, test a short collision in the ID and ordinary content together, a nested lookalike, a wrong prefix, a damaged suffix, a full stored ID and an overlapping longer secret. Include retry and compaction. Prefixes alone do not establish valid ID shapes.
+
 - For each material change identify a normal request, a synthetic secret in user-controlled text and a collision in a structural field. Verify the mock receives masked text and valid references, or receives zero calls for a local rejection. Check errors for leakage. Keep new reproductions disposable.
 - For example, check `service_tier` with a synthetic `flex` match and a `prio` substring of `priority`. The service tier must stay valid or trigger a local rejection, while ordinary text must still be masked. Never infer coverage from the field name appearing in a switch statement.
 - For model, tool or permission changes use `bash scripts/codex-modes/run.sh "$CONTAINER_NAME"` only with an identified trusted test container and available Docker. Inspect the runner first. It uses the source container's CLI and image to launch a disposable network-disabled instance. Do not pick a running project by port, mount home directories or change any real session. Derive model and effort counts from the run. Mock reviewer decisions do not test the provider's judgment.
