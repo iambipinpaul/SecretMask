@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+/run/
+.vs/
+.idea/
+*.user
+*.zip
+*.nupkg
+.DS_Store
+secrets.json
+Development.json
+.env

@@ -1,0 +1,8 @@
+{
+  "ConnectionStrings": {
+    "Demo": "Host=localhost;Database=demo;Username=example;Password=pear-demo-4827"
+  },
+  "Parameters": {
+    "ExampleToken": "sample-local-only-7298"
+  }
+}
