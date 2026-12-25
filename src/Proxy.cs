@@ -95,10 +95,12 @@ internal sealed partial class Proxy
             {
                 if (!settings.WaitForSecrets) { await Unavailable(ctx); return; }
                 ctx.Response.StatusCode = 503;
-                await ctx.Response.WriteAsJsonAsync(new { service = "SecretMask", preview = false, ready = false }, cancel);
+                await ctx.Response.WriteAsJsonAsync(new GatewayHealth("SecretMask", false, false),
+                    GatewayJson.Default.GatewayHealth, cancellationToken: cancel);
                 return;
             }
-            await ctx.Response.WriteAsJsonAsync(new { service = "SecretMask", preview = settings.Preview }, cancel);
+            await ctx.Response.WriteAsJsonAsync(new GatewayHealth("SecretMask", settings.Preview),
+                GatewayJson.Default.GatewayHealth, cancellationToken: cancel);
             return;
         }
         if (gateway != null && (!req.IsHttps || !gateway.Accepts(req.Headers)))
@@ -169,7 +171,8 @@ internal sealed partial class Proxy
             if (path == Responses && result.Stream)
                 await PreviewStream.Send(ctx, decision, result.Matches);
             else
-                await ctx.Response.WriteAsJsonAsync(new { preview = true, forwarded = false, matches = result.Matches, decision }, cancel);
+                await ctx.Response.WriteAsJsonAsync(new PreviewDecision(true, false, result.Matches, decision),
+                    GatewayJson.Default.PreviewDecision, cancellationToken: cancel);
             return;
         }
         if (block)
@@ -259,6 +262,7 @@ internal sealed partial class Proxy
             return Task.CompletedTask;
         }
         ctx.Response.StatusCode = code;
-        return ctx.Response.WriteAsJsonAsync(new { error = new { type = "local_filter", message = reason } });
+        return ctx.Response.WriteAsJsonAsync(new ErrorResponse(new GatewayError("local_filter", reason)),
+            GatewayJson.Default.ErrorResponse);
     }
 }

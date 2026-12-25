@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Only run in a disposable test container. No Codex account or provider call.
 set -euo pipefail
+bash runtime.sh "${1:-managed}"
 umask 077
 bash ssh-env.sh
 grep -q '^model_provider = "secretmask-chatgpt"$' "${CODEX_HOME:-$HOME/.codex}/config.toml"

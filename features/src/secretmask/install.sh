@@ -22,7 +22,12 @@ case "$(dpkg --print-architecture)" in
     arm64) rid=linux-arm64 ;;
     *) fail 'Unsupported CPU. Use x86-64 or ARM64.' ;;
 esac
-grep "  bin/$rid\$" checksums.txt | sha256sum -c -
+case "${NATIVEAOT-false}" in
+    false) binary="bin/$rid" ;;
+    true) binary="bin/$rid-aot" ;;
+    *) fail 'nativeAot must be a boolean.' ;;
+esac
+grep "  $binary\$" checksums.txt | sha256sum -c - || fail "Missing or invalid $binary."
 set -- ca-certificates curl util-linux procps python3 "$icu" "$ssl" libstdc++6 zlib1g libgssapi-krb5-2
 for dep do
     if ! dpkg-query -W -f='${db:Status-Status}' "$dep" 2>/dev/null | grep -qx installed; then
@@ -34,10 +39,10 @@ for dep do
 done
 dest=/usr/local/share/secretmask
 install -d -m 0755 "$dest" /usr/local/bin
-install -m 0755 "bin/$rid" /usr/local/bin/secretmask
+install -m 0755 "$binary" /usr/local/bin/secretmask
 install -m 0755 gateway.sh /usr/local/bin/secretmask-gateway
 ln -sfn secretmask-gateway /usr/local/bin/secretmask-preview
-install -m 0644 demo.json verify.py "$dest/"
+install -m 0644 demo.json verify.py checksums.txt "$dest/"
 printf '%s\n' "${MODE-preview}" > "$dest/mode"
 printf '%s\n' "${CONFIGURECODEX:-true}" > "$dest/configure"
 printf '%s\n' "$home" > "$dest/home"

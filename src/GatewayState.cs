@@ -89,8 +89,8 @@ internal sealed class GatewayState : IDisposable
             delivery = { kind = "header", name = "{{Header}}", scheme = "Bearer" }
 
             [model_providers.secretmask-chatgpt.gateway_oauth.credential_export]
-            command = {{JsonSerializer.Serialize(command)}}
-            args = {{JsonSerializer.Serialize(args)}}
+            command = {{JsonSerializer.Serialize(command, GatewayJson.Default.String)}}
+            args = {{JsonSerializer.Serialize(args, GatewayJson.Default.ListString)}}
             """;
     }
 
