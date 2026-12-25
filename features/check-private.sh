@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # The Dev Containers action publishes both the Feature and a collection manifest.
 set -euo pipefail
-[[ $1 == before || $1 == after ]]
-[[ "$FEATURE_NAMESPACE" == "iambipinpaul/secretmask" ]]
-[[ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" == private ]]
+if [[ ${1:-} != before && ${1:-} != after ]]; then
+    echo "Usage: $0 before|after" >&2
+    exit 2
+fi
+if [[ "$FEATURE_NAMESPACE" != "iambipinpaul/secretmask" ||
+      "$GITHUB_REPOSITORY" != "iambipinpaul/SecretMask" ||
+      "$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)" != private ]]; then
+    echo "::error::Releases require the private SecretMask repository and its own namespace."
+    exit 1
+fi
 body=$(mktemp)
 trap 'rm -f "$body"' EXIT
 for name in secretmask secretmask/secretmask; do
