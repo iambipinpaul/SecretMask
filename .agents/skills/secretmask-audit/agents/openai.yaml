@@ -1,0 +1,4 @@
+interface:
+  display_name: "SecretMask Codex Compatibility Audit"
+  short_description: "Check Codex changes against SecretMask and its tests"
+  default_prompt: "Use $secretmask-audit to research the latest Codex changes, run the offline checks, and show which changes SecretMask covers or still needs to handle."
