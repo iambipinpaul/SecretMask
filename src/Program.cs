@@ -3,13 +3,14 @@ using System.Net;
 namespace SecretMask;
 
 internal sealed record Settings(string[] Files, bool Discover, int Port, bool Preview, bool Block, bool MaskAnthropic,
-    string? ChatGptState = null, bool WaitForSecrets = false)
+    string? ChatGptState = null, bool WaitForSecrets = false, IReadOnlySet<string>? SmartKeys = null)
 {
     public bool ChatGpt => ChatGptState != null;
 
     public static Settings Parse(string[] args)
     {
         var files = new List<string>();
+        IReadOnlySet<string>? smartKeys = null;
         string? state = null;
         int port = 0;
         bool chatGpt = false, waitForSecrets = false;
@@ -20,6 +21,9 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
             {
                 case "--file" when i + 1 < args.Length: files.Add(Path.GetFullPath(args[++i])); break;
                 case "--discover": discover = true; break;
+                case "--smart-keys" when smartKeys is null && i + 1 < args.Length:
+                    smartKeys = SmartMatching.ParseKeys(args[++i]);
+                    break;
                 case "--wait-for-secrets": waitForSecrets = true; break;
                 case "--chatgpt": chatGpt = true; break;
                 case "--state-dir" when i + 1 < args.Length: state = Path.GetFullPath(args[++i]); break;
@@ -34,7 +38,7 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
         if ((!discover && files.Count == 0) || (block && maskAnthropic) ||
             chatGpt != (state != null) || (chatGpt && maskAnthropic)) throw new ArgumentException();
         return new(files.ToArray(), discover, port == 0 ? (chatGpt ? 5279 : 5278) : port,
-            preview, block, maskAnthropic, state, waitForSecrets);
+            preview, block, maskAnthropic, state, waitForSecrets, smartKeys);
     }
 }
 
@@ -42,13 +46,15 @@ internal static class Program
 {
     const string Usage = """
         SecretMask 0.2  |  local text filter
-        secretmask (--file PATH ... | --discover) [--preview] [--port 5278] [--block | --mask-anthropic]
+        secretmask (--file PATH ... | --discover) [--preview] [--port 5278] [--block | --mask-anthropic] [--smart-keys PATHS]
         secretmask init --state-dir DIR
         secretmask codex-config --state-dir DIR [--port 5279]
-        secretmask --chatgpt --state-dir DIR (--file PATH ... | --discover) [--preview] [--port 5279] [--block]
+        secretmask --chatgpt --state-dir DIR (--file PATH ... | --discover) [--preview] [--port 5279] [--block] [--smart-keys PATHS]
         --chatgpt          HTTPS gateway for ChatGPT-authenticated Codex. Requires initialized state.
         --file PATH        Read one trusted JSON file. Repeat for more files.
         --discover         Include this user's .NET and Aspire Development secret stores across projects.
+        --smart-keys PATHS Opt in for comma-separated public setting paths (e.g. Display:Mode,UI:Theme).
+                           Use key names only. Credentials and blocking modes always use strict matching.
         --wait-for-secrets With live --chatgpt --discover, listen locally but return 503 until stores are usable.
         --preview          Return only a local decision and match count. Never call a provider.
         --block            Reject a request on any match. Default OpenAI action is masking.

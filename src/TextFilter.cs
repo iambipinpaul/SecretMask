@@ -11,7 +11,8 @@ internal sealed class SecretIndex(Settings settings)
 {
     readonly Lock gate = new();
     readonly HashSet<string> paths = new(StringComparer.Ordinal);
-    readonly HashSet<string> values = new(StringComparer.Ordinal);
+    readonly HashSet<string> strict = new(StringComparer.Ordinal);
+    readonly HashSet<string> smart = new(StringComparer.Ordinal);
     TextFilter? current;
 
     public TextFilter Refresh()
@@ -24,14 +25,19 @@ internal sealed class SecretIndex(Settings settings)
                 if (!paths.IsSubsetOf(found)) throw new InvalidDataException("A store disappeared.");
                 paths.UnionWith(found);
             }
-            var read = SecretSources.Load([.. settings.Files, .. paths], false);
-            if (current is null || !values.IsSupersetOf(read))
+            var read = SecretSources.Load([.. settings.Files, .. paths], false, settings.Block ? null : settings.SmartKeys);
+            if (current is null || !strict.IsSupersetOf(read.Strict) || !smart.IsSupersetOf(read.Smart))
             {
-                var next = values.Union(read, StringComparer.Ordinal).ToArray();
-                if (next.Length > 16_384 || next.Sum(x => (long)x.Length) > 4_194_304)
+                // A previous smart term may become a credential, even when the
+                // set of distinct values has not changed. Never downgrade it.
+                var next = strict.Union(read.Strict, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+                var eligible = smart.Union(read.Smart, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+                eligible.ExceptWith(next);
+                if (next.Count + eligible.Count > 16_384 || next.Concat(eligible).Sum(x => (long)x.Length) > 4_194_304)
                     throw new InvalidDataException("Secret index exceeds local limits.");
-                var filter = new TextFilter(next);
-                values.UnionWith(read);
+                var filter = new TextFilter(next.Concat(eligible), eligible);
+                strict.UnionWith(read.Strict);
+                smart.UnionWith(read.Smart);
                 current = filter;
             }
             return current;
@@ -52,10 +58,12 @@ internal sealed class TextFilter
     readonly SearchValues<string> search;
     readonly SearchValues<string>? longSearch;
     readonly Dictionary<char, string[]> byFirst;
+    readonly IReadOnlySet<string>? smart;
     public bool HasShortValues { get; }
 
-    public TextFilter(IEnumerable<string> literals)
+    public TextFilter(IEnumerable<string> literals, IReadOnlySet<string>? smart = null)
     {
+        this.smart = smart?.Count > 0 ? smart : null;
         // A file displayed in a tool result may contain JSON escapes inside a text field.
         var terms = new HashSet<string>(StringComparer.Ordinal);
         foreach (var value in literals)
@@ -82,24 +90,48 @@ internal sealed class TextFilter
     // must never hide an overlapping longer secret.
     bool HasLongMatch(string value) => longSearch is not null && value.AsSpan().IndexOfAny(longSearch) >= 0;
 
-    string Replace(string text, ref int matches)
+    // Only an explicit prose field can use the word rule. Contains() stays
+    // strict for keys, headers, protocol validation and automatic approvals.
+    (int Index, int Length) Find(string text, int offset, bool prose)
     {
-        int offset = 0;
-        StringBuilder? result = null;
         while (text.AsSpan(offset).IndexOfAny(search) is >= 0 and var index)
         {
-            result ??= new StringBuilder();
-            result.Append(text, offset, index).Append(Mask);
             offset += index;
-            // Select the longest value at this position, so a shorter key can't expose its suffix.
-            var match = byFirst[text[offset]].First(s => text.AsSpan(offset).StartsWith(s, StringComparison.Ordinal));
-            offset += match.Length;
+            foreach (var term in byFirst[text[offset]])
+            {
+                if (!text.AsSpan(offset).StartsWith(term, StringComparison.Ordinal)) continue;
+                if (prose && smart != null && smart.Contains(term) &&
+                    ((offset > 0 && char.IsAsciiLetter(text[offset - 1])) ||
+                     (offset + term.Length < text.Length && char.IsAsciiLetter(text[offset + term.Length]))))
+                    continue;
+                return (offset, term.Length);
+            }
+            // Do not jump past another secret starting inside an ignored word.
+            offset++;
+        }
+        return (-1, 0);
+    }
+
+    string Replace(string text, ref int matches, bool prose = false)
+    {
+        int before = matches;
+        int offset = 0;
+        StringBuilder? result = null;
+        while (Find(text, offset, prose) is (>= 0, _) and var match)
+        {
+            result ??= new StringBuilder();
+            result.Append(text, offset, match.Index - offset).Append(Mask);
+            offset = match.Index + match.Length;
             if (++matches > 100_000) throw new UnsafePayload();
         }
         if (result is null) return text;
         string masked = result.Append(text, offset, text.Length - offset).ToString();
-        if (Contains(masked)) throw new UnsafePayload();
-        return masked;
+        if (Find(masked, 0, prose).Index < 0) return masked;
+        // Masking a neighbor can turn an embedded word into a standalone value.
+        // Rescan the original strictly once, retaining the final safety check.
+        if (!prose) throw new UnsafePayload();
+        matches = before;
+        return Replace(text, ref matches);
     }
 
     static JsonDocument ParseRequest(byte[] body, bool codex)
@@ -109,7 +141,7 @@ internal sealed class TextFilter
         catch (JsonException) when (codex) { throw new UnsafePayload(Rejection.AmbiguousItem); }
     }
 
-    public Filtered Filter(byte[] body, bool codex = false)
+    public Filtered Filter(byte[] body, bool codex = false, bool allowSmart = true)
     {
         using var doc = ParseRequest(body, codex);
         if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new UnsafePayload();
@@ -117,14 +149,14 @@ internal sealed class TextFilter
         using var output = new MemoryStream();
         int matches = 0;
         using (var writer = new Utf8JsonWriter(output, new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-            Write(doc.RootElement, writer, ref matches, Part.Request, codex);
+            Write(doc.RootElement, writer, ref matches, Part.Request, codex, allowSmart && smart != null);
         bool stream = doc.RootElement.TryGetProperty("stream", out var value) && value.ValueKind == JsonValueKind.True;
         return new(matches == 0 ? body : output.ToArray(), matches, stream);
     }
 
     // A tool may declare an argument called "attachments" without sending any files.
     // Follow only schema edges. Defaults, examples and tool results remain ordinary data.
-    enum Part { Data, Request, Input, Content, Summary, ClientMetadata, Tool, Schema, Properties, Definitions, Reasoning, TextOptions }
+    enum Part { Data, Request, Input, Content, Summary, ClientMetadata, Tool, Schema, Properties, Definitions, Reasoning, TextOptions, ChatMessage, ChatContent }
 
     static Part Child(Part parent, JsonElement item, JsonProperty field)
     {
@@ -135,6 +167,8 @@ internal sealed class TextFilter
             return (parent, field.Name) switch
             {
                 (Part.Request, "input") => Part.Input,
+                (Part.Request, "messages") => Part.ChatMessage,
+                (Part.ChatMessage, "content") => Part.ChatContent,
                 (Part.Request, "tools") => Part.Tool,
                 (Part.Input, "content") => Part.Content,
                 (Part.Input, "summary") when HasType("reasoning") => Part.Summary,
@@ -324,7 +358,24 @@ internal sealed class TextFilter
         return false;
     }
 
-    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex)
+    static bool IsProse(Part part, JsonElement item, string name)
+    {
+        if (part == Part.Request) return name is "input" or "instructions";
+        if (part is not (Part.Input or Part.Content or Part.ChatMessage or Part.ChatContent)) return false;
+        if (item.TryGetProperty("role", out var role) && (role.ValueKind != JsonValueKind.String ||
+            role.GetString() is not ("user" or "assistant" or "system" or "developer"))) return false;
+        if (!item.TryGetProperty("type", out var type))
+            return (part is Part.Input or Part.ChatMessage) && name == "content" && role.ValueKind == JsonValueKind.String;
+        if (type.ValueKind != JsonValueKind.String) return false;
+        return part switch
+        {
+            Part.Input => name == "content" && type.GetString() is "message" or "agent_message",
+            Part.Content or Part.ChatContent => name == "text" && type.GetString() is "input_text" or "output_text" or "text",
+            _ => false
+        };
+    }
+
+    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex, bool allowSmart = false)
     {
         switch (item.ValueKind)
         {
@@ -352,7 +403,15 @@ internal sealed class TextFilter
                     if (codex && WriteControl(item, p, part, kind, writer, ref matches)) continue;
                     writer.WritePropertyName(p.Name);
                     int before = matches;
-                    Write(p.Value, writer, ref matches, Child(part, item, p), codex);
+                    if (allowSmart && p.Value.ValueKind == JsonValueKind.String && IsProse(part, item, p.Name))
+                        writer.WriteStringValue(Replace(p.Value.GetString()!, ref matches, prose: true));
+                    else
+                    {
+                        var child = Child(part, item, p);
+                        bool smartChild = allowSmart &&
+                            (child is not (Part.Content or Part.ChatContent) || IsProse(part, item, p.Name));
+                        Write(p.Value, writer, ref matches, child, codex, smartChild);
+                    }
                     if (codex && before != matches && (part == Part.Reasoning && p.Name is "context" or "effort" or "summary"
                         || part == Part.TextOptions && p.Name == "verbosity"
                         || part == Part.Request && p.Name is "service_tier" or "tool_choice"
@@ -370,7 +429,7 @@ internal sealed class TextFilter
                 {
                     if (codex && part == Part.Input && child.ValueKind == JsonValueKind.Array)
                         throw new UnsafePayload(Rejection.AmbiguousItem);
-                    Write(child, writer, ref matches, child.ValueKind == JsonValueKind.Object ? part : Part.Data, codex);
+                    Write(child, writer, ref matches, child.ValueKind == JsonValueKind.Object ? part : Part.Data, codex, allowSmart);
                 }
                 writer.WriteEndArray();
                 break;

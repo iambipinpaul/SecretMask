@@ -72,7 +72,9 @@ internal static class ChatGptChecks
             "generated config uses Codex sign-in and a separate helper without embedding a key");
         var settings = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file]) with { Port = 0 };
         var live = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets"]) with { Port = 0 };
-        foreach (var scenario in new[] { settings with { Preview = true }, settings, live })
+        var smart = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file,
+            "--smart-keys", "Display:Mode"]) with { Port = 0 };
+        foreach (var scenario in new[] { settings with { Preview = true }, settings, live, smart })
         {
             var transport = new ChatTransport();
             using var upstream = new HttpClient(transport);
@@ -111,6 +113,53 @@ internal static class ChatGptChecks
                 var code = (int)reply.StatusCode;
                 check((status.HasValue ? code == status : code is >= 400 and < 500) && before == transport.Calls &&
                     !text.Contains(Secret) && !text.Contains(key), "ChatGPT rejects " + name + " locally");
+            }
+
+            if (scenario.SmartKeys != null)
+            {
+                File.WriteAllText(file, """{"Display:Mode":"auto","Pin":1438,"Password":"test-only-pear"}""");
+                const string request = """
+                    {"model":"codex-auto-review","tool_choice":"auto","input":[
+                      {"type":"message","role":"user","content":[{"type":"input_text","text":"automatic au\u0074o 1438 test-only-pear"}]},
+                      {"type":"agent_message","author":"worker","recipient":"parent","id":"amsg_0195a6ce-12d7-7bc3-8151-4191438adabc",
+                       "content":[{"type":"input_text","text":"automation token: auto"}]},
+                      {"type":"function_call","name":"run","arguments":"{\"value\":\"automatic\"}"},
+                      {"type":"function_call_output","output":"automatic test-only-pear"},
+                      {"type":"custom_tool_call","input":"echo automatic"}]}
+                    """;
+                foreach (var path in new[] { Responses, Responses + "/compact" })
+                {
+                    using var reply = await Call(path, request, r => r.Headers.Add("Session-ID", "automatic"));
+                    using var forwarded = JsonDocument.Parse(transport.Body);
+                    var sent = forwarded.RootElement;
+                    var items = sent.GetProperty("input");
+                    check(reply.IsSuccessStatusCode && !transport.Headers.Contains("Session-ID") &&
+                        !transport.Body.Contains(Secret) && sent.GetProperty("model").ValueEquals("codex-auto-review") &&
+                        sent.GetProperty("tool_choice").ValueEquals("auto") &&
+                        items[0].GetProperty("content")[0].GetProperty("text").ValueEquals("automatic [SECRET] [SECRET] [SECRET]") &&
+                        items[1].GetProperty("id").ValueEquals("amsg_0195a6ce-12d7-7bc3-8151-4191438adabc") &&
+                        items[1].GetProperty("content")[0].GetProperty("text").ValueEquals("automation token: [SECRET]") &&
+                        items[2].GetProperty("arguments").ValueEquals("""{"value":"[SECRET]matic"}""") &&
+                        items[3].GetProperty("output").ValueEquals("[SECRET]matic [SECRET]") &&
+                        items[4].GetProperty("input").ValueEquals("echo [SECRET]matic"),
+                        "protocol, smart prose and strict tools coexist on " + path);
+                }
+                await Deny("smart word in proposed command", body: """
+                    {"model":"codex-auto-review","input":[{"role":"user","content":[
+                      {"type":"input_text","text":"Planned action JSON:"},
+                      {"type":"input_text","text":"{\"command\":[\"echo\",\"automatic\"]}"},
+                      {"type":"input_text","text":">>> APPROVAL REQUEST END"}]}],
+                      "text":{"format":{"name":"codex_output_schema","schema":{"properties":{
+                      "outcome":{},"risk_level":{},"user_authorization":{}}}}}}
+                    """, status: 422);
+                await Deny("unknown ID despite smart matching", body:
+                    """{"input":[{"type":"agent_message","id":"automatic"}]}""", status: 422);
+                File.WriteAllText(file, """{"Display:Mode":"auto","Password":"auto"}""");
+                using var promoted = await Call(Responses, """{"input":"automatic auto"}""");
+                check(promoted.IsSuccessStatusCode && transport.Body == """{"input":"[SECRET]matic [SECRET]"}""",
+                    "a password collision immediately restores strict forwarding");
+                await app.StopAsync();
+                continue;
             }
 
             if (scenario.WaitForSecrets)

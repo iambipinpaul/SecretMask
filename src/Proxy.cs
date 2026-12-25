@@ -163,8 +163,9 @@ internal sealed partial class Proxy
             await Relay(ctx, message);
             return;
         }
-        var result = filter.Filter(input.ToArray(), codex: chatGpt);
-        bool block = result.Matches > 0 && (settings.Block || (anthropic && !settings.MaskAnthropic));
+        bool strictBlock = settings.Block || (anthropic && !settings.MaskAnthropic);
+        var result = filter.Filter(input.ToArray(), codex: chatGpt, allowSmart: !strictBlock);
+        bool block = result.Matches > 0 && strictBlock;
         if (settings.Preview)
         {
             string decision = block ? "block" : result.Matches > 0 ? "mask" : "allow";

@@ -188,6 +188,8 @@ try
     File.Delete(dotnet); // Start the dev container check with empty synthetic stores.
     CodexToolChecks.Run(Check);
     ProtocolPolicyChecks.Run(Check);
+    SmartMatchingChecks.Run(home, Check);
+    await SmartMatchingChecks.Routes(home, Check);
     CodexReplayChecks.Run(Check);
     await ChatGptChecks.Run(home, Check);
     if (OperatingSystem.IsMacOS())
