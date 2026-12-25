@@ -3,7 +3,7 @@ using System.Net;
 namespace SecretMask;
 
 internal sealed record Settings(string[] Files, bool Discover, int Port, bool Preview, bool Block, bool MaskAnthropic,
-    string? ChatGptState = null)
+    string? ChatGptState = null, bool WaitForSecrets = false)
 {
     public bool ChatGpt => ChatGptState != null;
 
@@ -12,7 +12,7 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
         var files = new List<string>();
         string? state = null;
         int port = 0;
-        bool chatGpt = false;
+        bool chatGpt = false, waitForSecrets = false;
         bool discover = false, preview = false, block = false, maskAnthropic = false;
         for (int i = 0; i < args.Length; i++)
         {
@@ -20,6 +20,7 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
             {
                 case "--file" when i + 1 < args.Length: files.Add(Path.GetFullPath(args[++i])); break;
                 case "--discover": discover = true; break;
+                case "--wait-for-secrets": waitForSecrets = true; break;
                 case "--chatgpt": chatGpt = true; break;
                 case "--state-dir" when i + 1 < args.Length: state = Path.GetFullPath(args[++i]); break;
                 case "--port" when i + 1 < args.Length && int.TryParse(args[++i], out port) && port is >= 1 and <= 65535: break;
@@ -29,10 +30,11 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
                 default: throw new ArgumentException();
             }
         }
+        if (waitForSecrets && (!chatGpt || !discover || preview || files.Count > 0)) throw new ArgumentException();
         if ((!discover && files.Count == 0) || (block && maskAnthropic) ||
             chatGpt != (state != null) || (chatGpt && maskAnthropic)) throw new ArgumentException();
         return new(files.ToArray(), discover, port == 0 ? (chatGpt ? 5279 : 5278) : port,
-            preview, block, maskAnthropic, state);
+            preview, block, maskAnthropic, state, waitForSecrets);
     }
 }
 
@@ -47,6 +49,7 @@ internal static class Program
         --chatgpt          HTTPS gateway for ChatGPT-authenticated Codex. Requires initialized state.
         --file PATH        Read one trusted JSON file. Repeat for more files.
         --discover         Include this user's .NET and Aspire Development secret stores across projects.
+        --wait-for-secrets With live --chatgpt --discover, listen locally but return 503 until stores are usable.
         --preview          Return only a local decision and match count. Never call a provider.
         --block            Reject a request on any match. Default OpenAI action is masking.
         --mask-anthropic   Opt into experimental Anthropic masking. Default is blocking on a match.

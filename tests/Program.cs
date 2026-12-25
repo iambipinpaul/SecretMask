@@ -56,6 +56,9 @@ try
     Check(!found.Contains("public-ordinary") && !found.Contains("outside-test"), "exclude appsettings and other environments");
     ExpectFailure(() => SecretSources.Load([ordinary], false), "refuse appsettings flag");
     ExpectFailure(() => Settings.Parse([]), "require explicit sources or discovery");
+    ExpectFailure(() => Settings.Parse(["--discover", "--wait-for-secrets"]), "wait requires the ChatGPT gateway");
+    ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--wait-for-secrets", "--preview"]),
+        "preview cannot opt into live startup");
     ExpectFailure(() => SecretSources.Load([], false), "refuse empty index");
     Environment.SetEnvironmentVariable("APPDATA", home);
     var win = Path.Combine(home, "Microsoft", "UserSecrets", "three", "secrets.json");
@@ -180,6 +183,7 @@ try
     await Mode(settings with { Preview = true }, responses, 200, "response.completed", 0, "local Codex preview stream", true);
     await Mode(settings with { Block = true }, responses, 403, "detected", 0, "strict block mode");
     await Mode(settings with { MaskAnthropic = true }, "/v1/messages/count_tokens", 200, "[SECRET]", 1, "optional Anthropic masking");
+    File.Delete(dotnet); // Start the dev container check with empty synthetic stores.
     await ChatGptChecks.Run(home, Check);
     if (OperatingSystem.IsMacOS())
     {

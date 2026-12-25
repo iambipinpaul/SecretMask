@@ -1,0 +1,83 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+app=/usr/local/bin/secretmask
+assets=/usr/local/share/secretmask
+# Retain the 0.1.x paths referenced by existing Codex credential helpers.
+base="$HOME/.local/share/secretmask-preview"
+state="$base/state"
+config="${CODEX_HOME:-$HOME/.codex}/config.toml"
+ca="$assets/ca.crt"
+fail() { printf 'SecretMask: %s\n' "$*" >&2; exit 1; }
+[[ $EUID != 0 && "$HOME" == "$(cat "$assets/home")" && -O "$HOME" ]] || fail 'Run as the configured non-root remoteUser.'
+[[ ! -L "$base" && ! -L "$state" ]] || fail 'Refusing symlinked state.'
+mode=$(cat "$assets/mode")
+configure=$(cat "$assets/configure")
+case "$mode" in
+  preview) preview=true; options=(--preview --file "$assets/demo.json") ;;
+  live)
+    [[ ${0##*/} != secretmask-preview ]] || fail 'This container uses live mode. Use secretmask-gateway.'
+    preview=false
+    options=(--discover --wait-for-secrets)
+    ;;
+  *) fail 'Unknown gateway mode. Rebuild the container.' ;;
+esac
+waiting=false
+blocked='Live forwarding blocked. Check the container user’s .NET and Aspire development stores. At least one usable value is required.'
+health() {
+    local response
+    waiting=false
+    response=$(curl -qs --max-time 2 --noproxy '*' --cacert "$ca" -w '%{http_code}' https://127.0.0.1:5279/health) || return 1
+    if [[ "$mode" == live && "$response" == '{"service":"SecretMask","preview":false,"ready":false}503' ]]; then
+        waiting=true
+        return 0
+    fi
+    [[ "$response" == '{"service":"SecretMask","preview":'"$preview"'}200' ]]
+}
+case "${1:-status}" in
+  status)
+    health || fail "Expected $mode gateway on 127.0.0.1:5279. Check startup and secret sources."
+    [[ "$waiting" == false ]] || fail "$blocked"
+    echo "SecretMask $mode healthy on 127.0.0.1:5279"
+    exit 0 ;;
+  start) ;;
+  *) fail 'Usage: secretmask-gateway start|status' ;;
+esac
+mkdir -p "$base"
+[[ -O "$base" ]] || fail 'Gateway state must be owned by the current user.'
+chmod 700 "$base"
+cd "$base"
+exec 9>"$base/start.lock"
+flock -w 30 9 || fail 'Another startup is still in progress.'
+"$app" init --state-dir "$state"
+"$app" codex-config --state-dir "$state" --port 5279 > "$base/provider.tmp"
+mv -f "$base/provider.tmp" "$base/provider.toml"
+if [[ "$configure" == true ]]; then
+    [[ ! -L "$config" && ! -L "${config%/*}" ]] || fail 'Refusing symlinked Codex settings.'
+    # Pin a fresh profile to loopback even when live discovery cannot start.
+    # Otherwise Codex could silently use its default provider without masking.
+    if [[ ! -e "$config" ]]; then
+        mkdir -p "${config%/*}"
+        (set -o noclobber; cat "$base/provider.toml" > "$config")
+    fi
+    python3 -I "$assets/verify.py" "$config" "$base/provider.toml"
+    [[ "${CODEX_CA_CERTIFICATE:-}" == "$ca" ]] || fail 'Check the CODEX_CA_CERTIFICATE container environment variable.'
+fi
+if ! health; then
+    nohup "$app" --chatgpt --state-dir "$state" --port 5279 "${options[@]}" \
+        </dev/null >/dev/null 2>&1 9>&- &
+    child=$!
+    for step in {1..60}; do
+        kill -0 "$child" 2>/dev/null || fail "The $mode gateway exited. Check port 5279 and the private state directory."
+        if health; then break; fi
+        sleep 0.2
+    done
+    health || fail "The $mode gateway did not become ready."
+fi
+if [[ "$waiting" == true ]]; then
+    echo "SecretMask: $blocked" >&2
+elif [[ "$configure" == true ]]; then
+    echo "SecretMask $mode provider ready. Use a new container-local Codex session."
+else
+    echo "SecretMask $mode gateway ready. Codex settings unchanged. See ~/.local/share/secretmask-preview/provider.toml."
+fi

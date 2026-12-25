@@ -14,4 +14,4 @@ try:
 except (AttributeError, KeyError, OSError, ValueError, TypeError):
     ok = False
 if not ok:
-    sys.exit("Saved Codex configuration differs. No changes made. Review provider.toml in the private preview directory.")
+    sys.exit("Saved Codex configuration differs. No changes made. Review ~/.local/share/secretmask-preview/provider.toml.")

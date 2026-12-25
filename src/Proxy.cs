@@ -30,7 +30,10 @@ internal sealed partial class Proxy
         this.upstream = upstream;
         this.gateway = gateway;
         index = new(settings);
-        if (index.Refresh().HasShortValues)
+        // Fresh dev containers need to finish SSH startup before the user can
+        // provision secrets. Every request must still pass Refresh() below.
+        var initial = settings.WaitForSecrets ? Refresh() : index.Refresh();
+        if (initial?.HasShortValues == true)
             Console.Error.WriteLine("Short values found. Common text can match and block requests. Try --preview with --file.");
     }
 
@@ -82,7 +85,13 @@ internal sealed partial class Proxy
         bool health = chatGpt && req.Method == "GET" && path == "/health" && query.Length == 0;
         if (health)
         {
-            if (Refresh() is null) { await Unavailable(ctx); return; }
+            if (Refresh() is null)
+            {
+                if (!settings.WaitForSecrets) { await Unavailable(ctx); return; }
+                ctx.Response.StatusCode = 503;
+                await ctx.Response.WriteAsJsonAsync(new { service = "SecretMask", preview = false, ready = false }, cancel);
+                return;
+            }
             await ctx.Response.WriteAsJsonAsync(new { service = "SecretMask", preview = settings.Preview }, cancel);
             return;
         }

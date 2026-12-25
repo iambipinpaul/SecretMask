@@ -8,6 +8,7 @@ account=${_REMOTE_USER:-}
 home=$(getent passwd "$account" | cut -d: -f6)
 case "$home" in /home/*) ;; *) fail 'Expected a development account under /home.' ;; esac
 case "${CONFIGURECODEX:-true}" in true|false) ;; *) fail 'configureCodex must be a boolean.' ;; esac
+case "${MODE-preview}" in preview|live) ;; *) fail 'mode must be preview or live.' ;; esac
 . /etc/os-release
 case "$ID:$VERSION_ID" in
     ubuntu:24.04) icu=libicu74; ssl=libssl3t64 ;;
@@ -34,9 +35,22 @@ done
 dest=/usr/local/share/secretmask
 install -d -m 0755 "$dest" /usr/local/bin
 install -m 0755 "bin/$rid" /usr/local/bin/secretmask
-install -m 0755 preview.sh /usr/local/bin/secretmask-preview
+install -m 0755 gateway.sh /usr/local/bin/secretmask-gateway
+ln -sfn secretmask-gateway /usr/local/bin/secretmask-preview
 install -m 0644 demo.json verify.py "$dest/"
+printf '%s\n' "${MODE-preview}" > "$dest/mode"
 printf '%s\n' "${CONFIGURECODEX:-true}" > "$dest/configure"
 printf '%s\n' "$home" > "$dest/home"
+printf '%s\n' "$account" > "$dest/account"
 # Point to a future public certificate. No private keys or tokens are created at build time.
 ln -sfn "$home/.local/share/secretmask-preview/state/ca.crt" "$dest/ca.crt"
+
+# sshd starts a fresh environment. Cover login shells and non-interactive SSH
+# commands without editing the user's dotfiles or changing system trust.
+install -D -m 0644 ssh-ca.sh /etc/profile.d/secretmask.sh
+hook='. /etc/profile.d/secretmask.sh'
+for rc in /etc/bash.bashrc /etc/zsh/zshenv; do
+    [ -f "$rc" ] || continue
+    # Debian's bash.bashrc returns early for non-interactive commands.
+    grep -Fqx "$hook" "$rc" || sed -i "1i$hook" "$rc"
+done

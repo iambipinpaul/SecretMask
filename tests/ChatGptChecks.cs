@@ -71,12 +71,13 @@ internal static class ChatGptChecks
             sample.Contains("credential_export") && !sample.Contains(key) && !sample.Contains("env_key"),
             "generated config uses Codex sign-in and a separate helper without embedding a key");
         var settings = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file]) with { Port = 0 };
-        var transport = new ChatTransport();
-        using var upstream = new HttpClient(transport);
-
-        foreach (bool preview in new[] { true, false })
+        var live = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets"]) with { Port = 0 };
+        foreach (var scenario in new[] { settings with { Preview = true }, settings, live })
         {
-            await using var app = SecretMask.Program.Build(settings with { Preview = preview }, upstream);
+            var transport = new ChatTransport();
+            using var upstream = new HttpClient(transport);
+            bool preview = scenario.Preview;
+            await using var app = SecretMask.Program.Build(scenario, upstream);
             await app.StartAsync();
             var address = new Uri(app.Urls.Single());
             string mode = preview ? "Preview" : "Mock provider";
@@ -110,6 +111,27 @@ internal static class ChatGptChecks
                 var code = (int)reply.StatusCode;
                 check((status.HasValue ? code == status : code is >= 400 and < 500) && before == transport.Calls &&
                     !text.Contains(Secret) && !text.Contains(key), "ChatGPT rejects " + name + " locally");
+            }
+
+            if (scenario.WaitForSecrets)
+            {
+                await Deny("empty live store", status: 503);
+                await Deny("model discovery before secrets exist", Models, null, status: 503);
+                var dotnet = Directory.CreateDirectory(Path.Combine(home, ".microsoft", "usersecrets", "live"));
+                var aspire = Directory.CreateDirectory(Path.Combine(home, ".aspire", "secrets", "live"));
+                var source = Path.Combine(aspire.FullName, "Development.json");
+                File.WriteAllText(Path.Combine(dotnet.FullName, "secrets.json"), """{"Token":"demo-dotnet-4321"}""");
+                File.WriteAllText(source, """{"Parameters":{"Other":"demo-aspire-8765"}}""");
+                using var reply = await Call(Responses, """{"input":"demo-dotnet-4321 and demo-aspire-8765","stream":true}""");
+                check(reply.IsSuccessStatusCode && await reply.Content.ReadAsStringAsync() == RecordingHandler.Sse &&
+                    transport.Calls == 1 && transport.Target == Origin + "/responses" &&
+                    transport.Body.Contains("[SECRET] and [SECRET]") && !transport.Body.Contains("demo-") &&
+                    transport.Auth == "Bearer synthetic-chatgpt" && transport.AccountId == Account &&
+                    !transport.Headers.Contains(key), "live discovery masks both stores and streams a ChatGPT reply via the mock backend");
+                File.Delete(source);
+                await Deny("live source removed", status: 503);
+                await app.StopAsync();
+                continue;
             }
 
             using var health = JsonDocument.Parse(await local.GetStringAsync("/health"));

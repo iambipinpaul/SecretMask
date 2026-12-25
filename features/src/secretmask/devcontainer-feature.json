@@ -1,9 +1,15 @@
 {
   "id": "secretmask",
-  "version": "0.1.1",
-  "name": "SecretMask offline preview",
-  "description": "Start a loopback-only SecretMask gateway with two fictional values for a local Codex test.",
+  "version": "0.1.2",
+  "name": "SecretMask for Codex",
+  "description": "Start a loopback HTTPS gateway for Codex. Offline preview is the default.",
   "options": {
+    "mode": {
+      "type": "string",
+      "enum": ["preview", "live"],
+      "default": "preview",
+      "description": "Preview uses fictional values offline. Live discovers this container user's .NET and Aspire secrets and forwards masked requests with ChatGPT sign-in."
+    },
     "configureCodex": {
       "type": "boolean",
       "default": true,
@@ -14,5 +20,6 @@
   "containerEnv": {
     "CODEX_CA_CERTIFICATE": "/usr/local/share/secretmask/ca.crt"
   },
-  "postStartCommand": ["/usr/local/bin/secretmask-preview", "start"]
+  "installsAfter": ["ghcr.io/devcontainers/features/common-utils"],
+  "postStartCommand": ["/usr/local/bin/secretmask-gateway", "start"]
 }

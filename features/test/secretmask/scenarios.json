@@ -22,5 +22,11 @@
     "remoteUser": "vscode",
     "features": { "secretmask": { "configureCodex": false } },
     "waitFor": "postStartCommand"
+  },
+  "resolute_live": {
+    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "mode": "live", "configureCodex": true } },
+    "waitFor": "postStartCommand"
   }
 }
