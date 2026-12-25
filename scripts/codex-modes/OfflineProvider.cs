@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using SecretMask;
 
 // No provider client or credentials. The only command ever emitted is a fixed printf.
@@ -68,7 +69,8 @@ sealed class OfflineProvider : HttpMessageHandler
             : !original.TryGetProperty(key, out _);
         bool exact = Unchanged("reasoning") && Unchanged("model") && Unchanged("text") &&
             (compact ? root.GetProperty("model").GetString() == scenario[4] :
-             review ? SameAction(original, root, command) && !text.ToString().Contains("[SECRET]") :
+             review ? SameAction(original, root, command) && SameChatGptReview(original, root) &&
+                !text.ToString().Contains("[SECRET]") :
              root.GetProperty("model").GetString() == scenario[2] &&
                 (!result || input[^1].GetProperty("call_id").GetString() == reference));
         string category = compact ? "compact" : review ? "review" : !result ? "start" :
@@ -102,6 +104,21 @@ sealed class OfflineProvider : HttpMessageHandler
         ];
         string stream = string.Concat(events.Select(e => "data: " + JsonSerializer.Serialize(e) + "\n\n"));
         return new(HttpStatusCode.OK) { Content = new StringContent(stream, Encoding.UTF8, "text/event-stream") };
+    }
+
+    // The fake provider uses API-key auth, which can choose another reviewer.
+    // Recheck the same request locally with the ChatGPT model and compare the
+    // entire filtered payload without sending a second approval request.
+    static bool SameChatGptReview(JsonElement before, JsonElement after)
+    {
+        const string reviewer = "codex-auto-review";
+        var replay = JsonNode.Parse(before.GetRawText())!.AsObject();
+        var expected = JsonNode.Parse(after.GetRawText())!.AsObject();
+        replay["model"] = reviewer;
+        expected["model"] = reviewer;
+        var filter = new TextFilter(SecretSources.Load(["fixture.json"], false));
+        var result = filter.Filter(JsonSerializer.SerializeToUtf8Bytes(replay), codex: true);
+        return JsonNode.DeepEquals(JsonNode.Parse(result.Body), expected);
     }
 
     static bool SameAction(JsonElement before, JsonElement after, string command)

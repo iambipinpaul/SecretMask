@@ -17,7 +17,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.6": {}
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.7": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -42,7 +42,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.6": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.7": {
       "mode": "live",
       "configureCodex": true
     }
@@ -65,9 +65,11 @@ Codex supplies its ChatGPT credential to the local gateway, which sends it to th
 
 The filter replaces exact matches in supported outgoing text with `[SECRET]`. It can miss transformed or unregistered secrets. It cannot prevent another process under the same user from reading files. Voice, plugins, tools and other traffic may use separate routes. See [limits](../README.md).
 
-## Upgrading to 0.1.6
+## Upgrading to 0.1.7
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
+
+Version 0.1.7 fixes a local HTTP 422 in **Approve for me** when a short stored value such as `auto` overlaps with the ChatGPT reviewer name. The gateway preserves the exact `codex-auto-review` value only in the top-level Codex model field. Matches of five or more characters in that name still block forwarding. Ordinary text masking and checks on the proposed action are unchanged.
 
 Version 0.1.6 fixes a local HTTP 422 when short values overlap with recognized reasoning IDs or encrypted replay state. It preserves model settings during switches and checks that the planned action reaches automatic review unchanged. If masking would change the action or the decision schema, the gateway blocks that review locally. See [permissions and model switching](../README.md#permissions-and-model-switching).
 

@@ -173,6 +173,9 @@ internal sealed class TextFilter
 
     static bool ProtocolLiteral(Part part, string name, string value) => (part, name) switch
     {
+        // ChatGPT can route approval checks to this fixed model independently
+        // of the selected chat model. Never generalize this to arbitrary slugs.
+        (Part.Request, "model") => value == "codex-auto-review",
         (Part.Request, "tool_choice") => value is "auto" or "none" or "required",
         (Part.Reasoning, "context") => value == "all_turns",
         (Part.Reasoning, "summary") => value is "auto" or "concise" or "detailed",
@@ -239,7 +242,7 @@ internal sealed class TextFilter
                         }
                         if (ProtocolLiteral(part, p.Name, value))
                         {
-                            if (part is Part.Reasoning or Part.TextOptions && HasLongMatch(value))
+                            if ((part is Part.Reasoning or Part.TextOptions || p.NameEquals("model")) && HasLongMatch(value))
                                 throw new UnsafePayload(Rejection.ProtectedField);
                             writer.WriteString(p.Name, value);
                             continue;

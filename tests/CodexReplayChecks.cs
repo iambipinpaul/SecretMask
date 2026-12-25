@@ -23,6 +23,20 @@ internal static class CodexReplayChecks
             check(false, name);
         }
 
+        const string reviewer = "codex-auto-review";
+        byte[] WithModel(string model) => JsonSerializer.SerializeToUtf8Bytes(new { model, input = "review auto" });
+        var audit = filter.Filter(WithModel(reviewer), codex: true);
+        using (var review = JsonDocument.Parse(audit.Body))
+            check(audit.Matches == 1 && review.RootElement.GetProperty("model").ValueEquals(reviewer) &&
+                review.RootElement.GetProperty("input").ValueEquals("review [SECRET]"),
+                "the fixed reviewer name survives while the same short value in a prompt stays masked");
+        Reject("reviewer lookalike with suffix", WithModel(reviewer + "-other"));
+        Reject("unrelated model with a short overlap", WithModel("other-auto-model"));
+        Reject("a longer reviewer fragment overrides the short overlap", WithModel(reviewer),
+            withFilter: new TextFilter(["auto", "auto-"]));
+        Reject("the full reviewer name is itself protected", WithModel(reviewer), withFilter: new TextFilter([reviewer]));
+        Reject("reviewer literal inside tool data", Request(new { type = "function_call_output", output = new { model = reviewer } }));
+        Reject("reviewer literal in API-key mode", WithModel(reviewer), codex: false);
         var idOnly = Request(new { type = "reasoning", id, summary = Array.Empty<string>() });
         var options = JsonSerializer.SerializeToUtf8Bytes(new
         {

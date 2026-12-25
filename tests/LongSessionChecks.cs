@@ -98,7 +98,8 @@ internal static class LongSessionChecks
                 object Text(string text) => new { type = "input_text", text };
                 return JsonSerializer.Serialize(new
                 {
-                    model = "fixture-model",
+                    // ChatGPT sign-in selects this reviewer even when the main turn uses a different model.
+                    model = "codex-auto-review",
                     reasoning = new { effort = "xhigh", context = "all_turns", summary = "auto" },
                     input = new object[]
                     {
@@ -112,9 +113,11 @@ internal static class LongSessionChecks
             }
             const string safe = """{"command":["printf","ok"],"tool":"exec_command"}""";
             var reviewed = await send(Route, Review(safe));
+            check(reviewed.Status == 200 && reviewed.Calls == 1,
+                "ChatGPT auto-review reaches the mock with a short model-name overlap");
             using var doc = JsonDocument.Parse(reviewed.Body);
             var clean = doc.RootElement;
-            check(reviewed.Status == 200 && reviewed.Calls == 1 && !reviewed.Body.Contains(Old) &&
+            check(clean.GetProperty("model").ValueEquals("codex-auto-review") && !reviewed.Body.Contains(Old) &&
                 !reviewed.Body.Contains(Current) && clean.GetProperty("input")[0].GetProperty("content")[2]
                     .GetProperty("text").GetString() == safe &&
                 clean.GetProperty("reasoning").GetProperty("context").GetString() == "all_turns" &&
