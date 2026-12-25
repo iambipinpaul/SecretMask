@@ -22,6 +22,13 @@ case "$mode" in
     ;;
   *) fail 'Unknown gateway mode. Rebuild the container.' ;;
 esac
+smart_keys=$(cat "$assets/smart-keys")
+if [[ -n "$smart_keys" ]]; then
+    options+=(--smart-keys "$smart_keys")
+    if [[ "$mode" == preview ]]; then
+        options+=(--file "$assets/smart-demo.json")
+    fi
+fi
 waiting=false
 blocked='Live forwarding blocked. Check the container user’s .NET and Aspire development stores. At least one usable value is required.'
 health() {

@@ -15,6 +15,16 @@
       "default": false,
       "description": "Install the Native AOT executable instead of the default self-contained .NET build. Rebuild the container to switch."
     },
+    "smartMatching": {
+      "type": "boolean",
+      "default": false,
+      "description": "Use word-aware matching in message text for selected public settings. Set smartKeys to their exact configuration paths."
+    },
+    "smartKeys": {
+      "type": "string",
+      "default": "",
+      "description": "Comma-separated configuration paths such as Display:Mode,UI:Theme. Never enter secret values here. An empty list keeps strict matching."
+    },
     "configureCodex": {
       "type": "boolean",
       "default": true,

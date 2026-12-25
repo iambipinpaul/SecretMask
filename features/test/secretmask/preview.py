@@ -53,6 +53,15 @@ def request(prompt, stream=False, authorized=True, port=5279):
         conn.close()
 
 check(request("hello", authorized=False)[0] == 401, "missing local key rejected")
+if os.environ.get("EXPECT_SMART") == "true":
+    status, body = request("automatic automation password=auto token: auto " + samples[0])
+    check(status == 200 and json.loads(body) == {"preview": True, "forwarded": False,
+          "decision": "mask", "matches": 3}, "smart preview preserves words and masks assignments and credentials")
+    status, body = request("automatic automation")
+    check(status == 200 and json.loads(body)["decision"] == "allow", "smart preview avoids word collisions")
+else:
+    check(not Path("/usr/local/share/secretmask/smart-keys").read_text().strip(),
+          "strict matching is the Feature default")
 for prompt, decision, count in [("Test " + " and ".join(samples), "mask", 2), ("hello", "allow", 0)]:
     status, body = request(prompt)
     check(status == 200 and json.loads(body) == {"preview": True, "forwarded": False,

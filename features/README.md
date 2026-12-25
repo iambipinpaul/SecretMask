@@ -65,6 +65,26 @@ Codex supplies its ChatGPT credential to the local gateway, which sends it to th
 
 The filter replaces exact matches in supported outgoing text with `[SECRET]`. It can miss transformed or unregistered secrets. It cannot prevent another process under the same user from reading files. Voice, plugins, tools and other traffic may use separate routes. See [limits](../README.md).
 
+## Optional smart matching
+
+These options require the Feature built from this checkout. The published 0.1.8 package predates them. Use these options inside the Feature entry when testing a local build.
+
+```json
+{
+  "mode": "preview",
+  "configureCodex": true,
+  "nativeAot": true,
+  "smartMatching": true,
+  "smartKeys": "Display:Mode"
+}
+```
+
+The default is strict. Setting `smartMatching` to true requires an explicit list of public keys to change matching. With an empty list the gateway stays strict. Separate paths with commas and no spaces. **Never put secret values in Feature options.** Options are baked into the image.
+
+Smart preview adds a fictional `Display:Mode` with the value `auto`. In a direct text request, `automatic automation` gives zero matches and `password=auto token: auto` gives two. Codex can add more context. Live mode reads the container user's stores and ignores the preview fixtures. The same value found under any strict key stays strict, including after rotation.
+
+The [matching rules and limitations](../README.md#optional-smart-matching-for-public-settings) apply to both builds. Use only public settings. Remove these options and rebuild to revert.
+
 ## Choosing a build in 0.1.8
 
 The default is the existing self-contained .NET build. To use Native AOT, add `"nativeAot": true` to your Feature options and rebuild. This example keeps offline preview enabled.

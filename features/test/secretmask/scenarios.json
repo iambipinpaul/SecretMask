@@ -5,6 +5,24 @@
     "features": { "secretmask": {} },
     "waitFor": "postStartCommand"
   },
+  "smart_preview": {
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "smartMatching": true, "smartKeys": "Display:Mode,UI:Theme" } },
+    "waitFor": "postStartCommand"
+  },
+  "aot_smart_preview": {
+    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "smartMatching": true, "smartKeys": "Display:Mode", "nativeAot": true } },
+    "waitFor": "postStartCommand"
+  },
+  "smart_live": {
+    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "mode": "live", "smartMatching": true, "smartKeys": "Display:Mode" } },
+    "waitFor": "postStartCommand"
+  },
   "manual": {
     "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
     "remoteUser": "vscode",

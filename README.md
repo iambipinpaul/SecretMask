@@ -107,7 +107,7 @@ The catalog follows [Codex's Responses item prefixes](https://github.com/openai/
 
 Codex needs to replay [reasoning](https://developers.openai.com/api/docs/guides/reasoning) and [compaction](https://developers.openai.com/api/docs/guides/compaction) state unchanged. In a direct input item, a short overlap in `encrypted_content` can pass when the item has the expected ID and a long URL-safe encoded value with valid length and padding. A reasoning item also needs a summary array. These format checks are SecretMask heuristics. They cannot prove that a provider issued the data. A short value in a matching envelope can reach the provider unchanged. A match of five or more characters in that field still blocks the request.
 
-Prompts, summaries and tool output still mask short values, even inside ordinary words and branch names. When function arguments or tool results contain a JSON string with escapes, the gateway checks one additional JSON layer. Duplicate fields in Codex requests, sensitive tool names, unsafe numeric substitutions or changes to a proposed local shell action stop forwarding. API-key mode retains its original checks.
+By default, prompts, summaries and tool output mask short values, even inside ordinary words and branch names. When function arguments or tool results contain a JSON string with escapes, the gateway checks one additional JSON layer. Duplicate fields in Codex requests, sensitive tool names, unsafe numeric substitutions or changes to a proposed local shell action stop forwarding. API-key mode retains its original checks.
 
 ### Permissions and model switching
 
@@ -162,6 +162,28 @@ dotnet run/SecretMask.dll --discover --preview
 | [Aspire 17](https://github.com/microsoft/aspire/blob/v17.0.2/src/Shared/UserSecrets/AspireSecretsPathHelper.cs) | `~/.aspire/secrets/<AppHostId>/Development.json` under your user profile |
 
 SecretMask skips appsettings files. It collects nonblank strings and numbers from nested JSON, including arrays, plus common password, key and token fields inside connection strings. It ignores nulls and booleans. Matching is case-sensitive. Short values such as `1` can cause unrelated requests to be blocked. Use `--file` to narrow the scope. The files are reread before each supported request. Old values stay in memory until shutdown to protect replayed chat history. If a tracked file disappears or cannot be parsed, requests stop. Restart after deliberately removing a store. Linked discovery folders and linked source files are unsupported.
+
+### Optional smart matching for public settings
+
+Some development stores mix credentials with public settings. If a UI setting contains `auto`, strict matching also masks the beginning of `automatic`. To avoid that for a specific setting, pass its exact path with `--smart-keys`. Use **configuration key names only**. Process arguments and Feature options can be visible to other users.
+
+Try the included fictional setting in offline preview after building from this checkout.
+
+```sh
+dotnet run/SecretMask.dll --file features/src/secretmask/smart-demo.json --smart-keys Display:Mode --preview
+```
+
+| Input | Strict default | Smart for `Display:Mode` |
+|---|---|---|
+| User message `automatic automation` | `[SECRET]matic [SECRET]mation` | `automatic automation` |
+| User message `password=auto token: auto` | `password=[SECRET] token: [SECRET]` | `password=[SECRET] token: [SECRET]` |
+| Tool result `automatic` | `[SECRET]matic` | `[SECRET]matic` |
+| User message `automatic` with a password also set to `auto` | `[SECRET]matic` | `[SECRET]matic` |
+
+- Paths are case-sensitive and comma-separated, such as `Display:Mode,UI:Theme`. A nested `{"Display":{"Mode":"auto"}}` and a flat `{"Display:Mode":"auto"}` both match. Paths apply across every loaded store. Use `--file` to narrow the scope. Each segment starts with an ASCII letter and can contain letters, numbers, underscores and hyphens.
+- Only the lowercase public values `auto`, `on`, `off`, `low`, `high`, `dark`, `none`, `info`, `warn`, `fast`, `full` and `flex` qualify. Numeric values, arrays, extracted credentials and paths containing common credential indicators such as `Password`, `Token`, `Secret`, `PIN` or `Key` stay strict. A strict source anywhere overrides the same smart value until shutdown, including after rotation.
+- In message text and instructions, a selected value immediately beside an ASCII letter can remain visible. This includes identifiers like `myautopassword`. **Only select paths whose values are public in every loaded store.** Key names cannot prove that a value is safe. Keep strict defaults if unsure.
+- Headers, structured tool data, protected actions and blocking modes keep their strict checks. Codex protocol validation remains separate. Remove the flag and restart to revert. For containers, see [Feature configuration](features/README.md#optional-smart-matching).
 
 ## Connect an API-key client
 

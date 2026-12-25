@@ -37,12 +37,31 @@ for dep do
         break
     fi
 done
+keys=
+case "${SMARTMATCHING-false}" in
+    false) ;;
+    true)
+        keys=${SMARTKEYS-}
+        if [ -n "$keys" ]; then
+            python3 -I - "$keys" <<'PY'
+import re, sys
+paths = sys.argv[1].split(",")
+if (len(sys.argv[1]) > 2048 or len(set(paths)) != len(paths)
+        or any(not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]*", s) for p in paths for s in p.split(":"))):
+    sys.exit("SecretMask: invalid smartKeys. Use comma-separated setting paths such as Display:Mode.")
+PY
+        else
+            echo "SecretMask: smartKeys is empty. Using strict matching." >&2
+        fi ;;
+    *) fail 'smartMatching must be a boolean.' ;;
+esac
 dest=/usr/local/share/secretmask
 install -d -m 0755 "$dest" /usr/local/bin
 install -m 0755 "$binary" /usr/local/bin/secretmask
 install -m 0755 gateway.sh /usr/local/bin/secretmask-gateway
 ln -sfn secretmask-gateway /usr/local/bin/secretmask-preview
-install -m 0644 demo.json verify.py checksums.txt "$dest/"
+install -m 0644 demo.json smart-demo.json verify.py checksums.txt "$dest/"
+printf '%s\n' "$keys" > "$dest/smart-keys"
 printf '%s\n' "${MODE-preview}" > "$dest/mode"
 printf '%s\n' "${CONFIGURECODEX:-true}" > "$dest/configure"
 printf '%s\n' "$home" > "$dest/home"
