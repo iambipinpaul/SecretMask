@@ -88,22 +88,26 @@ Only model requests using this provider pass through the gateway. Voice, agent-i
 
 In ChatGPT gateway mode, a stored value like `180` can occur in a client version even when the prompt only says “hi”. The gateway drops matching optional Codex headers, client metadata entries, message IDs with a `msg_` prefix, cache keys and the model discovery version query. It preserves known field names and fixed choices such as `tool_choice: "auto"` only in their expected positions.
 
-Short fragments of up to four characters can overlap with generated IDs. SecretMask keeps a matching identifier intact only in the expected protocol position and format.
+Short fragments of up to four characters can overlap with generated IDs. SecretMask decides what to do using the field's position, item type and ID format. For example, when a PIN appears in a generated `agent_message.id` and in the agent's text, the gateway preserves the ID and masks the text. An `id` inside a tool result is data and receives no such exception.
 
 | Field | Accepted shape for short overlaps |
 |---|---|
 | Account ID | UUID |
+| Agent message | `amsg_` and a UUIDv7 with the standard variant |
 | Additional tools | `at_` and a UUID |
-| Function or custom tool item | `fc_` or `ctc_` and 48 or 50 hexadecimal characters |
+| Function, custom tool, local shell or tool search call | `fc_`, `ctc_`, `lsh_` or `tsc_` and 48 or 50 hexadecimal characters |
+| Tool search result | `tso_` and a UUIDv7 or 48 or 50 hexadecimal characters |
 | Reasoning, compaction, web search or file search | `rs_`, `cmp_`, `ws_` or `fs_` and 48 or 50 hexadecimal characters |
 | Function or custom tool result | `fco_` or `ctco_` and a UUID |
 | Shared call reference | `call_` and either 24 alphanumeric ASCII characters or 32 hexadecimal characters |
 
-A longer match, including a full stored ID, blocks forwarding. An unrecognized matching item or call ID is rejected locally so the gateway never inserts `[SECRET]` into it.
+An unknown ID format with a match, an already masked required ID or a match of five or more characters in a required ID stops the entire request locally with HTTP 422. Retrying the same history can repeat the error. Optional matching message IDs can be dropped. ID syntax is a heuristic. Someone who controls the request could deliberately place a short value inside a correctly formatted ID. The gateway cannot authenticate who generated it.
+
+The catalog follows [Codex's Responses item prefixes](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/protocol/src/models.rs) and [model list](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/models-manager/models.json). Unknown model names with no matches still pass. A recognized model, service tier or effort can retain a short overlap only in its expected field. A longer match in these settings blocks forwarding. For example, a stored `prio` leaves the requested `priority` tier intact and masks `prio` in a prompt.
 
 Codex needs to replay [reasoning](https://developers.openai.com/api/docs/guides/reasoning) and [compaction](https://developers.openai.com/api/docs/guides/compaction) state unchanged. In a direct input item, a short overlap in `encrypted_content` can pass when the item has the expected ID and a long URL-safe encoded value with valid length and padding. A reasoning item also needs a summary array. These format checks are SecretMask heuristics. They cannot prove that a provider issued the data. A short value in a matching envelope can reach the provider unchanged. A match of five or more characters in that field still blocks the request.
 
-Prompts, summaries and tool output still mask short values, even inside ordinary words and branch names. A sensitive dynamic field name, unsafe numeric substitution or protected signature can still stop the request. API-key mode retains its original checks.
+Prompts, summaries and tool output still mask short values, even inside ordinary words and branch names. When function arguments or tool results contain a JSON string with escapes, the gateway checks one additional JSON layer. Duplicate fields in Codex requests, sensitive tool names, unsafe numeric substitutions or changes to a proposed local shell action stop forwarding. API-key mode retains its original checks.
 
 ### Permissions and model switching
 
