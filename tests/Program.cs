@@ -77,6 +77,29 @@ try
     ExpectFailure(() => filter.Filter("""{"mask-me":"value"}"""u8.ToArray()), "block sensitive property name");
     ExpectFailure(() => filter.Filter("""{"count":745311}"""u8.ToArray()), "block numeric token that would need a type change");
 
+    var schema = filter.Filter("""
+        {"tools":[{"type":"function","name":"send","parameters":{"type":"object","properties":{
+            "attachments":{"type":"array","items":{"anyOf":[{"type":"object","properties":{
+                "image_url":{"type":"string","description":"mask-me"} }}]}},
+            "file_data":false,"input_audio":{"type":"string"}
+        }}}],"input":"plain-pear"}
+        """u8.ToArray());
+    var filteredSchema = Encoding.UTF8.GetString(schema.Body);
+    Check(schema.Matches == 2 && !filteredSchema.Contains("mask-me") && !filteredSchema.Contains("plain-pear") &&
+        filteredSchema.Contains("\"file_data\":false"), "top-level tool parameter declarations still mask descriptions and input");
+    ExpectFailure(() => filter.Filter("""
+        {"tools":[{"type":"function","parameters":{"properties":{"mask-me":{"type":"string"}}}}]}
+        """u8.ToArray()), "secret in a tool parameter name still blocks");
+    ExpectFailure(() => filter.Filter("""
+        {"tools":[{"type":"function","parameters":{"properties":{"attachments":{"default":{"file_data":"mask-me"}}}}}]}
+        """u8.ToArray()), "real file data inside a tool descriptor is blocked");
+    ExpectFailure(() => filter.Filter("""
+        {"input":[{"type":"function_call_output","output":{"properties":{"image_url":{"type":"string"}}}}]}
+        """u8.ToArray()), "tool outputs cannot declare safe schema fields");
+    ExpectFailure(() => filter.Filter("""{"input":[{"type":"input_audio","input_audio":{"data":"mask-me"}}]}"""u8.ToArray()),
+        "actual audio is still blocked");
+    ExpectFailure(() => filter.Filter("""{"signature":"mask-me"}"""u8.ToArray()), "signed data cannot be rewritten");
+
     var transport = new RecordingHandler();
     using var upstream = new HttpClient(transport);
     Settings settings = new([], true, 0, false, false, false);

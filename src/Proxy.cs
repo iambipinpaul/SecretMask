@@ -39,9 +39,24 @@ internal sealed partial class Proxy
         try { await Serve(ctx); }
         catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested) { ctx.Abort(); }
         catch (BadHttpRequestException ex) { await Reject(ctx, ex.StatusCode, "Invalid or oversized request."); }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException or UnsafePayload)
+        catch (UnsafePayload ex)
         {
-            await Reject(ctx, 422, "Unsupported content or unsafe to mask. Nothing forwarded.");
+            // Fixed categories only. Exception text, request paths and field values may contain secrets.
+            string reason = ex.Reason switch
+            {
+                Rejection.MediaField => "Attachment or media field detected. Send text only.",
+                Rejection.UnsupportedItem => "Unsupported image, file or audio item. Send text only.",
+                Rejection.RemoteTool => "Remote MCP tool detected. Remote tool requests are unsupported.",
+                Rejection.PropertyName => "Secret matched a JSON field name.",
+                Rejection.ProtectedField => "Secret matched a protected protocol field.",
+                Rejection.NumericValue => "Secret matched a numeric value that cannot be replaced with text.",
+                _ => "Request cannot be safely masked."
+            };
+            await Reject(ctx, 422, reason + " Nothing forwarded.");
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            await Reject(ctx, 422, "Invalid or unsupported JSON structure. Nothing forwarded.");
         }
         catch { await Reject(ctx, 502, "Proxy or upstream failure."); }
     }
@@ -87,6 +102,13 @@ internal sealed partial class Proxy
             await Reject(ctx, 404, "Unsupported route.");
             return;
         }
+        if (models && settings.Preview)
+        {
+            // A successful empty catalog hides every model. Declining optional discovery
+            // lets Codex discard a stale gateway catalog and use its own bundled models.
+            await Reject(ctx, 403, "Model discovery is disabled in offline preview. Use the built-in Codex models.");
+            return;
+        }
 
         // Only validated paths and queries can reach these fixed HTTPS destinations.
         string target = chatGpt ? CodexBackend + path[3..] + query
@@ -115,10 +137,7 @@ internal sealed partial class Proxy
         if (!settings.Preview) CopyHeaders(req, message, filter, anthropic, chatGpt);
         if (models)
         {
-            if (settings.Preview)
-                await ctx.Response.WriteAsJsonAsync(new { models = Array.Empty<object>() }, cancel);
-            else
-                await Relay(ctx, message);
+            await Relay(ctx, message);
             return;
         }
         var result = filter.Filter(input.ToArray());

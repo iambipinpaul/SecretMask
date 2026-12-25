@@ -17,6 +17,23 @@ internal static class ChatGptChecks
         {"input":[{"type":"function_call_output","call_id":"call_1","output":"password=test-only-pear"}],"stream":true}
         """;
 
+    // Desktop can advertise file-capable tools even for a text-only chat.
+    const string DesktopTurn = """
+        {
+          "input":[
+            {"type":"additional_tools","role":"developer","tools":[
+              {"type":"namespace","name":"demo","tools":[
+                {"type":"function","name":"send","parameters":{"type":"object","properties":{
+                  "attachments":{"type":"array","items":{"type":"object","properties":{"image_url":{"type":"string"}}}},
+                  "type":{"type":"string","description":"test-only-pear"}
+                }}}
+              ]}
+            ]},
+            {"role":"user","content":[{"type":"input_text","text":"Test test-only-pear"}]}
+          ],"stream":true
+        }
+        """;
+
     public static async Task Run(string home, Action<bool, string> check)
     {
         var dir = Path.Combine(home, "chatgpt-state");
@@ -100,10 +117,22 @@ internal static class ChatGptChecks
             {
                 check(stream.IsSuccessStatusCode && data.Contains("response.completed") && !data.Contains(Secret) &&
                     transport.Calls == 0, "ChatGPT preview stays offline");
-                using var catalog = await Call(Models, null);
-                using var body = JsonDocument.Parse(await catalog.Content.ReadAsStringAsync());
-                check(catalog.IsSuccessStatusCode && body.RootElement.GetProperty("models").GetArrayLength() == 0 &&
-                    transport.Calls == 0, "preview model catalog stays offline");
+                foreach (var route in new[] { Models, "/v1/models" })
+                {
+                    using var catalog = await Call(route, null);
+                    using var body = JsonDocument.Parse(await catalog.Content.ReadAsStringAsync());
+                    check(catalog.StatusCode == HttpStatusCode.Forbidden && catalog.Headers.CacheControl?.NoStore == true &&
+                        !body.RootElement.TryGetProperty("models", out _) && transport.Calls == 0,
+                        "preview declines optional discovery so Codex can use its built-in picker for " + route);
+                }
+                await Deny("preview model lookup without gateway key", Models, null,
+                    r => r.Headers.Remove("X-SecretMask-Key"), 401);
+                await Deny("unexpected preview catalog query", Models + "&other=1", null, status: 404);
+                using var desktop = await Call(Responses, DesktopTurn);
+                string decision = await desktop.Content.ReadAsStringAsync();
+                check(desktop.IsSuccessStatusCode && decision.Contains("Decision: mask. Matches: 2.") &&
+                    !decision.Contains(Secret) && transport.Calls == 0, "Desktop tool definitions allow text-only preview");
+                await Deny("actual attachment in preview", body: """{"input":[{"attachments":[{"name":"test-only-pear"}]}]}""", status: 422);
                 await Deny("unauthenticated preview", edit: r => r.Headers.Remove("X-SecretMask-Key"), status: 401);
                 await app.StopAsync();
                 continue;
@@ -119,6 +148,21 @@ internal static class ChatGptChecks
             check(transport.Headers.Contains("turn-state") &&
                 stream.Headers.GetValues("X-Codex-Turn-State").Single() == "next-turn" &&
                 !stream.Headers.Contains("Set-Cookie"), "turn metadata passes through without cookies");
+
+            using var desktopReply = await Call(Responses, DesktopTurn);
+            check(desktopReply.IsSuccessStatusCode && !transport.Body.Contains(Secret) &&
+                transport.Body.Contains("\"description\":\"[SECRET]\"") && transport.Body.Contains("Test [SECRET]") &&
+                transport.Body.Contains("\"attachments\"") && transport.Body.Contains("\"image_url\""),
+                "Desktop tool descriptors are preserved and their text is still masked");
+            await Deny("image alongside a valid tool declaration", body: DesktopTurn.Replace("\"type\":\"input_text\"",
+                "\"type\":\"input_image\",\"image_url\":\"test-only-pear\""), status: 422);
+            await Deny("attachment data disguised as a schema entry", body:
+                """{"tools":[{"type":"function","parameters":{"properties":{"attachments":["test-only-pear"]}}}]}""", status: 422);
+            await Deny("attachment in a tool schema default", body:
+                """{"tools":[{"type":"function","parameters":{"default":{"properties":{"attachments":{"type":"string"}}}}}]}""", status: 422);
+            await Deny("data pretending to be a tool definition in user input", body:
+                """{"input":[{"role":"user","tools":[{"type":"function","parameters":{"properties":{"file_data":{"type":"string"}}}}]}]}""", status: 422);
+            await Deny("remote MCP tool", body: """{"tools":[{"type":"mcp"}]}""", status: 422);
 
             using var models = await Call(Models, null);
             check(models.IsSuccessStatusCode && transport.Method == HttpMethod.Get &&

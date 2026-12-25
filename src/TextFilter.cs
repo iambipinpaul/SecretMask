@@ -39,7 +39,11 @@ internal sealed class SecretIndex(Settings settings)
     }
 }
 
-internal sealed class UnsafePayload : Exception;
+internal enum Rejection { UnsafeMatch, MediaField, UnsupportedItem, RemoteTool, PropertyName, ProtectedField, NumericValue }
+internal sealed class UnsafePayload(Rejection reason = Rejection.UnsafeMatch) : Exception
+{
+    public Rejection Reason { get; } = reason;
+}
 internal sealed record Filtered(byte[] Body, int Matches, bool Stream);
 
 internal sealed class TextFilter
@@ -93,12 +97,44 @@ internal sealed class TextFilter
         using var output = new MemoryStream();
         int matches = 0;
         using (var writer = new Utf8JsonWriter(output, new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-            Write(doc.RootElement, writer, ref matches);
+            Write(doc.RootElement, writer, ref matches, Part.Request);
         bool stream = doc.RootElement.TryGetProperty("stream", out var value) && value.ValueKind == JsonValueKind.True;
         return new(matches == 0 ? body : output.ToArray(), matches, stream);
     }
 
-    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches)
+    // A tool may declare an argument called "attachments" without sending any files.
+    // Follow only schema edges. Defaults, examples and tool results remain ordinary data.
+    enum Part { Data, Request, Input, Tool, Schema, Properties, Definitions }
+
+    static Part Child(Part parent, JsonElement item, JsonProperty field)
+    {
+        bool HasType(string name) => item.TryGetProperty("type", out var type) &&
+            type.ValueKind == JsonValueKind.String && type.ValueEquals(name);
+
+        if (field.Value.ValueKind == JsonValueKind.Array)
+            return (parent, field.Name) switch
+            {
+                (Part.Request, "input") => Part.Input,
+                (Part.Request, "tools") => Part.Tool,
+                (Part.Input, "tools") when HasType("additional_tools") => Part.Tool,
+                (Part.Tool, "tools") when HasType("namespace") => Part.Tool,
+                (Part.Schema, "anyOf" or "allOf" or "oneOf" or "prefixItems" or "items") => Part.Schema,
+                _ => Part.Data
+            };
+        if (field.Value.ValueKind != JsonValueKind.Object) return Part.Data;
+        return (parent, field.Name) switch
+        {
+            (Part.Tool, "function") when HasType("function") => Part.Tool,
+            (Part.Tool, "parameters" or "input_schema") => Part.Schema,
+            (Part.Schema, "properties") => Part.Properties,
+            (Part.Schema, "$defs" or "definitions" or "patternProperties") => Part.Definitions,
+            (Part.Schema, "items" or "additionalProperties" or "contains" or "not" or "if" or "then" or "else") => Part.Schema,
+            (Part.Properties or Part.Definitions, _) => Part.Schema,
+            _ => Part.Data
+        };
+    }
+
+    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part)
     {
         switch (item.ValueKind)
         {
@@ -106,31 +142,37 @@ internal sealed class TextFilter
                 writer.WriteStartObject();
                 foreach (var p in item.EnumerateObject())
                 {
-                    // Never rename protocol fields or rewrite signed/binary blocks.
-                    if (Contains(p.Name) || p.Name is "image_url" or "file_data" or "input_audio" or "attachments")
-                        throw new UnsafePayload();
-                    if (p.NameEquals("type") && p.Value.ValueKind == JsonValueKind.String &&
-                        p.Value.GetString() is "input_image" or "image" or "image_url" or "input_audio" or "audio"
-                            or "input_file" or "file" or "document" or "computer_screenshot" or "mcp")
-                        throw new UnsafePayload();
+                    if (Contains(p.Name)) throw new UnsafePayload(Rejection.PropertyName);
+                    bool declaration = part == Part.Properties &&
+                        p.Value.ValueKind is JsonValueKind.Object or JsonValueKind.True or JsonValueKind.False;
+                    if (!declaration && p.Name is "image_url" or "file_data" or "input_audio" or "attachments")
+                        throw new UnsafePayload(Rejection.MediaField);
+                    if (p.NameEquals("type") && p.Value.ValueKind == JsonValueKind.String)
+                    {
+                        if (p.Value.ValueEquals("mcp")) throw new UnsafePayload(Rejection.RemoteTool);
+                        if (p.Value.GetString() is "input_image" or "image" or "image_url" or "input_audio" or "audio"
+                            or "input_file" or "file" or "document" or "computer_screenshot")
+                            throw new UnsafePayload(Rejection.UnsupportedItem);
+                    }
                     writer.WritePropertyName(p.Name);
                     int before = matches;
-                    Write(p.Value, writer, ref matches);
-                    if (before != matches && p.Name is "model" or "type" or "signature" or "encrypted_content" or "thinking")
-                        throw new UnsafePayload();
+                    Write(p.Value, writer, ref matches, Child(part, item, p));
+                    if (!declaration && before != matches && p.Name is "model" or "type" or "signature" or "encrypted_content" or "thinking")
+                        throw new UnsafePayload(Rejection.ProtectedField);
                 }
                 writer.WriteEndObject();
                 break;
             case JsonValueKind.Array:
                 writer.WriteStartArray();
-                foreach (var child in item.EnumerateArray()) Write(child, writer, ref matches);
+                foreach (var child in item.EnumerateArray())
+                    Write(child, writer, ref matches, child.ValueKind == JsonValueKind.Object ? part : Part.Data);
                 writer.WriteEndArray();
                 break;
             case JsonValueKind.String:
                 writer.WriteStringValue(Replace(item.GetString()!, ref matches));
                 break;
             default:
-                if (item.ValueKind == JsonValueKind.Number && Contains(item.GetRawText())) throw new UnsafePayload();
+                if (item.ValueKind == JsonValueKind.Number && Contains(item.GetRawText())) throw new UnsafePayload(Rejection.NumericValue);
                 item.WriteTo(writer);
                 break;
         }

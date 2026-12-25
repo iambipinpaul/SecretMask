@@ -66,7 +66,11 @@ Set `CODEX_CA_CERTIFICATE` to the absolute path of the public `ca.crt` **in the 
 
 ### 3. Confirm the route before live use
 
-Sign in with ChatGPT normally. Check the selected provider, start a **new local chat** and type `Test pear-demo-4827 and sample-local-only-7298`. Expect a SecretMask preview reply reporting two matches. A regular model answer means the preview route has not been verified. Preview returns an empty catalog and a local streaming reply. Some clients may require selecting a known model manually. Never test routing with real secrets.
+Sign in with ChatGPT normally. Check the selected provider, start a **new local chat** and type `Test pear-demo-4827 and sample-local-only-7298`. Expect a local SecretMask preview reply with a mask decision. The isolated example has two matches. Codex may include extra context that repeats these values, and the count covers the whole request. A regular model answer means the preview route has not been verified. Never test routing with real secrets.
+
+**Model picker in preview.** SecretMask declines optional model discovery locally with HTTP 403 on `GET /v1/models`. This lets Codex use the models and reasoning options built into the installed client. Keep the generated provider settings without an explicit catalog URL. Picking a model still produces only a local preview reply. Live mode requests the actual catalog using your ChatGPT sign-in, so the available models can differ. If you upgraded from an older preview and the list is empty, give the old catalog a few minutes to expire, then reopen the picker. If needed, fully quit and relaunch Desktop with the certificate as described in the platform guide.
+
+If a text-only prompt returns HTTP 422, check the reason in the response. Codex can include tool definitions that describe optional attachments. SecretMask accepts those declarations and checks their text for secrets. Actual files, images and audio still trigger a rejection, including in earlier turns sent with the prompt. Retry in a new text-only chat and leave preview enabled until you see the expected mask decision.
 
 To switch to live mode, repeat the platform install **without the preview flag**. That opts into all supported user secret stores. Check that health reports `preview: false` and use a fictional value to check a new session before trusting the connection. If you prefer to target only specific files, stop the service and run the installed DLL in the foreground with `--chatgpt --state-dir DIR --file PATH` instead.
 
