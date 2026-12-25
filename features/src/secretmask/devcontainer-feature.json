@@ -1,6 +1,6 @@
 {
   "id": "secretmask",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "name": "SecretMask for Codex",
   "description": "Start a loopback HTTPS gateway for Codex. Offline preview is the default.",
   "options": {

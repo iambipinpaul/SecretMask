@@ -84,6 +84,12 @@ The gateway handles the active bearer token in memory. Run it only under a trust
 
 Only model requests using this provider pass through the gateway. Voice, agent-initiated network calls, plugins, remote tasks and other services can take separate paths. [OpenAI routing boundaries](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway#add-routing-headers-optional)
 
+### Codex protocol fields
+
+In ChatGPT gateway mode, a stored value like `180` can occur in a client version even when the prompt only says “hi”. The gateway drops matching optional Codex headers, client metadata entries, message IDs with a `msg_` prefix, cache keys and the model discovery version query. It preserves known field names and fixed choices such as `tool_choice: "auto"` only in their expected positions.
+
+For account routing, a canonical UUID may contain a matching fragment of up to four characters. Longer matches, including a stored account ID, block the request. This exception never applies to free text. Prompts, tool output and conversation history still mask short values. Sensitive dynamic field names, unsafe numeric substitutions and protected values such as encrypted content still block forwarding. API-key mode retains its original checks.
+
 ## Try API-key mode offline
 
 From the repository root, start the proxy with the included dummy file. If you have a prebuilt archive, you can skip the build step and run this command from the extracted SecretMask folder with the ASP.NET Core 10 runtime. No third-party packages, certificates or system-wide proxy changes are needed.

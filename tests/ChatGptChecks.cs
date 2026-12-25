@@ -128,6 +128,65 @@ internal static class ChatGptChecks
                     transport.Body.Contains("[SECRET] and [SECRET]") && !transport.Body.Contains("demo-") &&
                     transport.Auth == "Bearer synthetic-chatgpt" && transport.AccountId == Account &&
                     !transport.Headers.Contains(key), "live discovery masks both stores and streams a ChatGPT reply via the mock backend");
+                // One short value collides with a version, another with the account UUID.
+                // The same strings are still sensitive when they occur in actual content.
+                File.WriteAllText(source, """
+                    {"terms":["demo-aspire-8765",180,"894","auto","turn","input","demo-header-secret"]}
+                    """);
+                const string turn = """
+                    {
+                      "input":[
+                        {"id":"msg_180","role":"user","content":[{"type":"input_text","text":"180 auto input"}]},
+                        {"type":"function_call_output","output":"894 demo-dotnet-4321"}
+                      ],
+                      "tool_choice":"auto",
+                      "client_metadata":{"x-codex-turn-metadata":"unneeded","extra":"demo-header-secret","clean":"ok"},
+                      "stream":true
+                    }
+                    """;
+                using var accepted = await Call(Responses, turn, r =>
+                {
+                    r.Headers.Add("User-Agent", "codex_cli_rs/0.180.0");
+                    r.Headers.Add("Session-ID", "session-180");
+                    r.Headers.Add("X-Codex-Turn-Metadata", "demo-header-secret");
+                    r.Headers.Add("Originator", "codex_cli_rs");
+                });
+                check(accepted.IsSuccessStatusCode && transport.AccountId == Account &&
+                    transport.Headers.Contains("Originator") && !transport.Headers.Contains("User-Agent") &&
+                    !transport.Headers.Contains("Session-ID") && !transport.Headers.Contains("X-Codex-Turn-Metadata") &&
+                    !transport.Headers.Contains("demo-header-secret"), "colliding optional Codex headers are omitted without losing account routing");
+                using var masked = JsonDocument.Parse(transport.Body);
+                var requestBody = masked.RootElement;
+                var input = requestBody.GetProperty("input");
+                var metadata = requestBody.GetProperty("client_metadata");
+                check(requestBody.GetProperty("tool_choice").GetString() == "auto" &&
+                    !input[0].TryGetProperty("id", out _) && metadata.EnumerateObject().Single().Name == "clean" &&
+                    input[0].GetProperty("content")[0].GetProperty("text").GetString() == "[SECRET] [SECRET] [SECRET]" &&
+                    input[1].GetProperty("output").GetString() == "[SECRET] [SECRET]",
+                    "Codex preserves protocol fields, omits matching metadata and still masks short secrets in prompts and results");
+                using var catalog = await Call(Models, null);
+                check(catalog.IsSuccessStatusCode && transport.Target == Origin + "/models",
+                    "model discovery drops a matching optional version query");
+                using var optional = await Call(Responses,
+                    """{"input":"hi","client_metadata":{"turn":"omit"},"prompt_cache_key":"180"}""");
+                check(optional.IsSuccessStatusCode && transport.Body == """{"input":"hi","client_metadata":{}}""",
+                    "metadata-only removals rebuild the outgoing JSON even when the prompt is clean");
+                using var custom = await Call(Responses,
+                    """{"tool_choice":{"type":"function","name":"auto"},"input":"hi"}""");
+                check(custom.IsSuccessStatusCode && transport.Body.Contains("\"name\":\"[SECRET]\""),
+                    "custom tool choices cannot claim the fixed enum exemption");
+                await Deny("secret tool schema property", body:
+                    """{"tools":[{"type":"function","parameters":{"properties":{"input":{"type":"string"}}}}]}""", status: 422);
+                await Deny("sensitive opaque protocol data", body:
+                    """{"input":[{"type":"reasoning","encrypted_content":"demo-header-secret"}]}""", status: 422);
+                await Deny("sensitive nested field with protocol spelling", body: """{"input":[{"output":{"input":"x"}}]}""", status: 422);
+                await Deny("unknown sensitive top-level field", body: """{"input_private":"x"}""", status: 422);
+                await Deny("ambiguous account routing", edit: r =>
+                    r.Headers.Add("ChatGPT-Account-ID", Account), status: 422);
+                File.WriteAllText(source, JsonSerializer.Serialize(new { Secret = Account[..10] }));
+                await Deny("long account fragment in secret store", status: 422);
+                File.WriteAllText(source, JsonSerializer.Serialize(new { Secret = Account }));
+                await Deny("entire account UUID in secret store", status: 422);
                 File.Delete(source);
                 await Deny("live source removed", status: 503);
                 await app.StopAsync();

@@ -39,7 +39,7 @@ internal sealed class SecretIndex(Settings settings)
     }
 }
 
-internal enum Rejection { UnsafeMatch, MediaField, UnsupportedItem, RemoteTool, PropertyName, ProtectedField, NumericValue }
+internal enum Rejection { UnsafeMatch, MediaField, UnsupportedItem, RemoteTool, PropertyName, ProtectedField, NumericValue, Header }
 internal sealed class UnsafePayload(Rejection reason = Rejection.UnsafeMatch) : Exception
 {
     public Rejection Reason { get; } = reason;
@@ -70,6 +70,21 @@ internal sealed class TextFilter
 
     public bool Contains(string text) => text.AsSpan().IndexOfAny(search) >= 0;
 
+    // Codex supplies the account independently of the prompt. A short hex fragment
+    // can occur by chance in a UUID. Keep longer matches and full IDs protected.
+    public bool IsRoutingUuid(string value)
+    {
+        if (value.Length != 36 || !Guid.TryParseExact(value, "D", out _)) return false;
+        for (int i = 0; i < value.Length; i++)
+            if (byFirst.TryGetValue(value[i], out var candidates))
+                foreach (var term in candidates)
+                {
+                    if (term.Length < 5) break;
+                    if (value.AsSpan(i).StartsWith(term, StringComparison.Ordinal)) return false;
+                }
+        return true;
+    }
+
     string Replace(string text, ref int matches)
     {
         int offset = 0;
@@ -90,21 +105,21 @@ internal sealed class TextFilter
         return masked;
     }
 
-    public Filtered Filter(byte[] body)
+    public Filtered Filter(byte[] body, bool codex = false)
     {
         using var doc = JsonDocument.Parse(body);
         if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new UnsafePayload();
         using var output = new MemoryStream();
         int matches = 0;
         using (var writer = new Utf8JsonWriter(output, new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-            Write(doc.RootElement, writer, ref matches, Part.Request);
+            Write(doc.RootElement, writer, ref matches, Part.Request, codex);
         bool stream = doc.RootElement.TryGetProperty("stream", out var value) && value.ValueKind == JsonValueKind.True;
         return new(matches == 0 ? body : output.ToArray(), matches, stream);
     }
 
     // A tool may declare an argument called "attachments" without sending any files.
     // Follow only schema edges. Defaults, examples and tool results remain ordinary data.
-    enum Part { Data, Request, Input, Tool, Schema, Properties, Definitions }
+    enum Part { Data, Request, Input, Content, ClientMetadata, Tool, Schema, Properties, Definitions }
 
     static Part Child(Part parent, JsonElement item, JsonProperty field)
     {
@@ -116,6 +131,7 @@ internal sealed class TextFilter
             {
                 (Part.Request, "input") => Part.Input,
                 (Part.Request, "tools") => Part.Tool,
+                (Part.Input, "content") => Part.Content,
                 (Part.Input, "tools") when HasType("additional_tools") => Part.Tool,
                 (Part.Tool, "tools") when HasType("namespace") => Part.Tool,
                 (Part.Schema, "anyOf" or "allOf" or "oneOf" or "prefixItems" or "items") => Part.Schema,
@@ -124,6 +140,7 @@ internal sealed class TextFilter
         if (field.Value.ValueKind != JsonValueKind.Object) return Part.Data;
         return (parent, field.Name) switch
         {
+            (Part.Request, "client_metadata") => Part.ClientMetadata,
             (Part.Tool, "function") when HasType("function") => Part.Tool,
             (Part.Tool, "parameters" or "input_schema") => Part.Schema,
             (Part.Schema, "properties") => Part.Properties,
@@ -134,7 +151,35 @@ internal sealed class TextFilter
         };
     }
 
-    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part)
+    // Only fixed Responses vocabulary at its protocol location is structural.
+    // Never give arbitrary user objects, schema property names or tool results this exemption.
+    static bool ProtocolName(Part part, string name) => part switch
+    {
+        Part.Request => name is "model" or "instructions" or "input" or "tools" or "tool_choice"
+            or "parallel_tool_calls" or "stream" or "store" or "reasoning" or "text" or "include"
+            or "client_metadata" or "prompt_cache_key" or "service_tier",
+        Part.Input => name is "id" or "type" or "role" or "content" or "output" or "call_id"
+            or "name" or "arguments" or "tools" or "status" or "summary" or "encrypted_content",
+        Part.Content => name is "type" or "text",
+        Part.Tool => name is "name" or "description" or "type" or "parameters" or "strict" or "tools",
+        Part.Schema => name is "type" or "description" or "items" or "properties" or "required"
+            or "additionalProperties" or "enum" or "anyOf" or "oneOf" or "allOf",
+        _ => false
+    };
+
+    static bool ProtocolLiteral(Part part, string name, string value) => (part, name) switch
+    {
+        (Part.Request, "tool_choice") => value is "auto" or "none" or "required",
+        (Part.Input, "role") => value is "user" or "assistant" or "developer" or "system",
+        (Part.Input, "type") => value is "message" or "function_call" or "function_call_output"
+            or "additional_tools" or "reasoning",
+        (Part.Content, "type") => value is "input_text" or "output_text",
+        (Part.Tool, "type") => value is "function" or "namespace",
+        (Part.Schema, "type") => value is "string" or "number" or "integer" or "array" or "object" or "boolean" or "null",
+        _ => false
+    };
+
+    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex)
     {
         switch (item.ValueKind)
         {
@@ -142,7 +187,6 @@ internal sealed class TextFilter
                 writer.WriteStartObject();
                 foreach (var p in item.EnumerateObject())
                 {
-                    if (Contains(p.Name)) throw new UnsafePayload(Rejection.PropertyName);
                     bool declaration = part == Part.Properties &&
                         p.Value.ValueKind is JsonValueKind.Object or JsonValueKind.True or JsonValueKind.False;
                     if (!declaration && p.Name is "image_url" or "file_data" or "input_audio" or "attachments")
@@ -154,9 +198,28 @@ internal sealed class TextFilter
                             or "input_file" or "file" or "document" or "computer_screenshot")
                             throw new UnsafePayload(Rejection.UnsupportedItem);
                     }
+                    if (codex && p.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var value = p.Value.GetString()!;
+                        // These optional fields cannot use a text placeholder as a valid identifier.
+                        if ((part == Part.ClientMetadata && (Contains(p.Name) || Contains(value))) ||
+                            (part == Part.Input && p.Name == "id" && value.StartsWith("msg_", StringComparison.Ordinal) && Contains(value)) ||
+                            (part == Part.Request && p.Name == "prompt_cache_key" && Contains(value)))
+                        {
+                            if (++matches > 100_000) throw new UnsafePayload();
+                            continue;
+                        }
+                        if (ProtocolLiteral(part, p.Name, value))
+                        {
+                            writer.WriteString(p.Name, value);
+                            continue;
+                        }
+                    }
+                    if (!(codex && ProtocolName(part, p.Name)) && Contains(p.Name))
+                        throw new UnsafePayload(Rejection.PropertyName);
                     writer.WritePropertyName(p.Name);
                     int before = matches;
-                    Write(p.Value, writer, ref matches, Child(part, item, p));
+                    Write(p.Value, writer, ref matches, Child(part, item, p), codex);
                     if (!declaration && before != matches && p.Name is "model" or "type" or "signature" or "encrypted_content" or "thinking")
                         throw new UnsafePayload(Rejection.ProtectedField);
                 }
@@ -165,7 +228,7 @@ internal sealed class TextFilter
             case JsonValueKind.Array:
                 writer.WriteStartArray();
                 foreach (var child in item.EnumerateArray())
-                    Write(child, writer, ref matches, child.ValueKind == JsonValueKind.Object ? part : Part.Data);
+                    Write(child, writer, ref matches, child.ValueKind == JsonValueKind.Object ? part : Part.Data, codex);
                 writer.WriteEndArray();
                 break;
             case JsonValueKind.String:

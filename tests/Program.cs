@@ -78,6 +78,8 @@ try
         Directory.Delete(alias);
     }
     ExpectFailure(() => filter.Filter("""{"mask-me":"value"}"""u8.ToArray()), "block sensitive property name");
+    ExpectFailure(() => new TextFilter(["input"]).Filter("""{"input":"hi"}"""u8.ToArray()),
+        "Codex protocol exemptions do not apply in API-key mode");
     ExpectFailure(() => filter.Filter("""{"count":745311}"""u8.ToArray()), "block numeric token that would need a type change");
 
     var schema = filter.Filter("""

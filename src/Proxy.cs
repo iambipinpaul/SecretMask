@@ -53,6 +53,7 @@ internal sealed partial class Proxy
                 Rejection.PropertyName => "Secret matched a JSON field name.",
                 Rejection.ProtectedField => "Secret matched a protected protocol field.",
                 Rejection.NumericValue => "Secret matched a numeric value that cannot be replaced with text.",
+                Rejection.Header => "Repeated or sensitive request header.",
                 _ => "Request cannot be safely masked."
             };
             await Reject(ctx, 422, reason + " Nothing forwarded.");
@@ -142,14 +143,19 @@ internal sealed partial class Proxy
         // Read the latest snapshot after the upload, including any in-flight rotations.
         var filter = Refresh();
         if (filter is null) { await Unavailable(ctx); return; }
-        if (query.Length > 0 && filter.Contains(query)) throw new UnsafePayload();
+        if (query.Length > 0 && filter.Contains(query))
+        {
+            if (!models) throw new UnsafePayload();
+            // client_version is optional. Never echo a matching value into a URL.
+            message.RequestUri = new Uri(CodexBackend + "/models");
+        }
         if (!settings.Preview) CopyHeaders(req, message, filter, anthropic, chatGpt);
         if (models)
         {
             await Relay(ctx, message);
             return;
         }
-        var result = filter.Filter(input.ToArray());
+        var result = filter.Filter(input.ToArray(), codex: chatGpt);
         bool block = result.Matches > 0 && (settings.Block || (anthropic && !settings.MaskAnthropic));
         if (settings.Preview)
         {
@@ -199,8 +205,18 @@ internal sealed partial class Proxy
         foreach (var name in allowed)
         {
             if (!req.Headers.TryGetValue(name, out var values)) continue;
-            if (values.Count != 1 || filter.Contains(values.ToString())) throw new UnsafePayload();
-            message.Headers.TryAddWithoutValidation(name, values.ToString());
+            if (values.Count != 1) throw new UnsafePayload(Rejection.Header);
+            var value = values.ToString();
+            if (name == "ChatGPT-Account-ID" && value.Contains(',')) throw new UnsafePayload(Rejection.Header);
+            if (filter.Contains(value))
+            {
+                // Optional Codex telemetry can contain version numbers, paths and turn IDs.
+                // Omit it on a hit. Account routing must never be dropped or rewritten.
+                if (!chatGpt) throw new UnsafePayload(Rejection.Header);
+                if (name != "ChatGPT-Account-ID") continue;
+                if (!filter.IsRoutingUuid(value)) throw new UnsafePayload(Rejection.Header);
+            }
+            message.Headers.TryAddWithoutValidation(name, value);
         }
     }
 

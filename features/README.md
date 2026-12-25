@@ -17,7 +17,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.2": {}
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.3": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -42,7 +42,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.2": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.3": {
       "mode": "live",
       "configureCodex": true
     }
@@ -65,11 +65,17 @@ Codex supplies its ChatGPT credential to the local gateway, which sends it to th
 
 The filter replaces exact matches in supported outgoing text with `[SECRET]`. It can miss transformed or unregistered secrets. It cannot prevent another process under the same user from reading files. Voice, plugins, tools and other traffic may use separate routes. See [limits](../README.md).
 
+## Upgrading to 0.1.3
+
+Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
+
+This version fixes a local HTTP 422 on plain Codex messages when stored values overlap with request metadata. The gateway omits matching optional headers and client metadata, preserves fixed protocol fields, and keeps masking short values in prompts, history and tool results. Arbitrary keys and protected fields can still cause HTTP 422. See [matching rules](../README.md#codex-protocol-fields).
+
 ## SSH and provider settings
 
 [Desktop starts its remote app server through SSH](https://learn.chatgpt.com/docs/remote-connections#connect-to-an-ssh-host). Connect directly to the container's SSH endpoint. A session on the host uses that host's settings.
 
-Version 0.1.2 installs a shell hook for the development account. It restores `CODEX_CA_CERTIFICATE` for Bash and Zsh SSH sessions without editing user dotfiles, changing system trust or replacing a nonempty SSH shell override. Have the shell installed before the Feature. After a rebuild, use a fresh SSH session and reconnect Desktop. A running server retains its original environment.
+Since 0.1.2 the Feature installs a shell hook for the development account. It restores `CODEX_CA_CERTIFICATE` for Bash and Zsh SSH sessions without editing user dotfiles, changing system trust or replacing a nonempty SSH shell override. Have the shell installed before the Feature. After a rebuild, use a fresh SSH session and reconnect Desktop. A running server retains its original environment.
 
 ```sh
 echo "$CODEX_CA_CERTIFICATE"
