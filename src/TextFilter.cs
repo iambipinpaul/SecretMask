@@ -95,13 +95,24 @@ internal sealed class TextFilter
     {
         if (!item.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
             return false;
+
+        bool UuidId(string prefix) => value.StartsWith(prefix, StringComparison.Ordinal) &&
+            IsUuid(value.AsSpan(prefix.Length));
+        bool HexId(string prefix, int digits) => value.Length == prefix.Length + digits &&
+            value.StartsWith(prefix, StringComparison.Ordinal) && value.Skip(prefix.Length).All(char.IsAsciiHexDigit);
+
+        // The server assigns an item ID, the client assigns a separate output ID,
+        // and both halves share a call_id. Check each in its own protocol position.
         bool recognized = (name, type.GetString()) switch
         {
-            ("id", "additional_tools") => value.StartsWith("at_", StringComparison.Ordinal) &&
-                IsUuid(value.AsSpan(3)),
-            ("call_id", "function_call" or "function_call_output") => value.Length == 29 &&
-                value.StartsWith("call_", StringComparison.Ordinal) &&
-                value.Skip(5).All(char.IsAsciiLetterOrDigit),
+            ("id", "additional_tools") => UuidId("at_"),
+            ("id", "custom_tool_call") => HexId("ctc_", 50),
+            ("id", "custom_tool_call_output") => UuidId("ctco_"),
+            ("id", "function_call") => HexId("fc_", 50),
+            ("id", "function_call_output") => UuidId("fco_"),
+            ("call_id", "function_call" or "function_call_output" or "custom_tool_call" or "custom_tool_call_output") =>
+                HexId("call_", 32) || (value.Length == 29 && value.StartsWith("call_", StringComparison.Ordinal) &&
+                    value.Skip(5).All(char.IsAsciiLetterOrDigit)),
             _ => false
         };
         return recognized && !HasLongMatch(value);
@@ -175,11 +186,13 @@ internal sealed class TextFilter
 
     // Only fixed Responses vocabulary at its protocol location is structural.
     // Never give arbitrary user objects, schema property names or tool results this exemption.
-    static bool ProtocolName(Part part, string name) => part switch
+    static bool ProtocolName(Part part, JsonElement item, string name) => part switch
     {
         Part.Request => name is "model" or "instructions" or "input" or "tools" or "tool_choice"
             or "parallel_tool_calls" or "stream" or "store" or "reasoning" or "text" or "include"
             or "client_metadata" or "prompt_cache_key" or "service_tier",
+        Part.Input when name == "input" => item.TryGetProperty("type", out var type) &&
+            type.ValueKind == JsonValueKind.String && type.ValueEquals("custom_tool_call"),
         Part.Input => name is "id" or "type" or "role" or "content" or "output" or "call_id"
             or "name" or "arguments" or "tools" or "status" or "summary" or "encrypted_content",
         Part.Content => name is "type" or "text",
@@ -194,7 +207,7 @@ internal sealed class TextFilter
         (Part.Request, "tool_choice") => value is "auto" or "none" or "required",
         (Part.Input, "role") => value is "user" or "assistant" or "developer" or "system",
         (Part.Input, "type") => value is "message" or "function_call" or "function_call_output"
-            or "additional_tools" or "reasoning",
+            or "custom_tool_call" or "custom_tool_call_output" or "additional_tools" or "reasoning",
         (Part.Content, "type") => value is "input_text" or "output_text",
         (Part.Tool, "type") => value is "function" or "namespace",
         (Part.Schema, "type") => value is "string" or "number" or "integer" or "array" or "object" or "boolean" or "null",
@@ -245,7 +258,7 @@ internal sealed class TextFilter
                             continue;
                         }
                     }
-                    if (!(codex && ProtocolName(part, p.Name)) && Contains(p.Name))
+                    if (!(codex && ProtocolName(part, item, p.Name)) && Contains(p.Name))
                         throw new UnsafePayload(Rejection.PropertyName);
                     writer.WritePropertyName(p.Name);
                     int before = matches;

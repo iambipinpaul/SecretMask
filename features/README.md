@@ -17,7 +17,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.4": {}
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.5": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -42,7 +42,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.4": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.5": {
       "mode": "live",
       "configureCodex": true
     }
@@ -65,11 +65,13 @@ Codex supplies its ChatGPT credential to the local gateway, which sends it to th
 
 The filter replaces exact matches in supported outgoing text with `[SECRET]`. It can miss transformed or unregistered secrets. It cannot prevent another process under the same user from reading files. Voice, plugins, tools and other traffic may use separate routes. See [limits](../README.md).
 
-## Upgrading to 0.1.4
+## Upgrading to 0.1.5
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
 
-Version 0.1.4 fixes invalid `input[].id` errors caused by a short value matching part of a Codex additional-tools ID. It also keeps recognized function call IDs paired with their results. If an older chat still contains a damaged ID, start a new chat. The gateway never rewrites saved conversations.
+Version 0.1.5 fixes a local HTTP 422 that could follow a successful greeting when Codex used a custom tool. It recognizes the separate IDs for the tool and its result, plus their shared call reference. Short values still get masked in tool arguments, results and regular text. A longer secret match or a damaged ID still blocks the request locally.
+
+Version 0.1.4 fixed invalid `input[].id` errors caused by a short value matching part of a Codex additional-tools ID. It also keeps recognized function call IDs paired with their results. If an older chat still contains a damaged ID, start a new chat. The gateway never rewrites saved conversations.
 
 Version 0.1.3 fixed a local HTTP 422 on plain Codex messages when stored values overlap with request metadata. The gateway omits matching optional headers and client metadata, preserves fixed protocol fields, and keeps masking short values in prompts, history and tool results. Arbitrary keys and protected fields can still cause HTTP 422. See [matching rules](../README.md#codex-protocol-fields).
 

@@ -3,9 +3,11 @@ import http.client
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import subprocess
 import tempfile
+import time
 import tomllib
 
 def check(test, what):
@@ -36,13 +38,13 @@ tls = ssl.create_default_context(cafile=os.environ["CODEX_CA_CERTIFICATE"])
 tls.verify_flags |= ssl.VERIFY_X509_STRICT
 samples = ["pear-demo-4827", "sample-local-only-7298"]
 
-def request(prompt, stream=False, authorized=True):
+def request(prompt, stream=False, authorized=True, port=5279):
     headers = {"Content-Type": "application/json"}
     if authorized:
         headers["X-SecretMask-Key"] = "Bearer " + key
     body = {"input": prompt, "stream": stream,
             "tools": [{"type": "function", "parameters": {"properties": {"attachments": {"type": "array"}}}}]}
-    conn = http.client.HTTPSConnection("127.0.0.1", 5279, context=tls, timeout=10)
+    conn = http.client.HTTPSConnection("127.0.0.1", port, context=tls, timeout=10)
     try:
         conn.request("POST", "/v1/responses", json.dumps(body), headers)
         response = conn.getresponse()
@@ -59,6 +61,39 @@ status, body = request("Test " + " and ".join(samples), stream=True)
 check(status == 200 and "response.completed" in body and "Matches: 2." in body
       and not any(item in body for item in samples), "streaming preview returned only the result")
 with tempfile.TemporaryDirectory() as tmp:
+    # Also run the installed binary with a synthetic short value. Leave the
+    # automatic preview on 5279 and its fictional demo file alone.
+    fixture = Path(tmp) / "fixture.json"
+    fixture.write_text('{"short":"180"}')
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    ref = "call_180" + "b" * 29
+    history = [
+        {"type": "custom_tool_call", "id": "ctc_180" + "a" * 47, "call_id": ref, "name": "fixture", "input": "read 180"},
+        {"type": "custom_tool_call_output", "id": "ctco_0195a6ce-12d7-7bc3-8151-4191804adabe",
+         "call_id": ref, "output": "result 180"},
+    ]
+    with subprocess.Popen([command[0], "--chatgpt", "--preview", "--file", str(fixture),
+                           "--state-dir", str(state), "--port", str(port)]) as child:
+        try:
+            for _ in range(100):
+                if child.poll() is not None:
+                    raise SystemExit("Temporary preview exited before the tool replay")
+                try:
+                    status, body = request(history, port=port)
+                    break
+                except ConnectionRefusedError:
+                    time.sleep(0.1)
+            else:
+                raise SystemExit("Timed out waiting for the tool replay preview")
+            check(status == 200 and json.loads(body) == {"preview": True, "forwarded": False,
+                  "decision": "mask", "matches": 2}, "custom tool replay masks only input and output")
+            history[1]["call_id"] = "call_[SECRET]"
+            check(request(history, port=port)[0] == 422, "damaged tool reference blocked locally")
+        finally:
+            child.terminate()
+
     existing = Path(tmp) / "config.toml"
     original = 'model_provider = "original"\n'
     existing.write_text(original)

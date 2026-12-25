@@ -88,7 +88,17 @@ Only model requests using this provider pass through the gateway. Voice, agent-i
 
 In ChatGPT gateway mode, a stored value like `180` can occur in a client version even when the prompt only says “hi”. The gateway drops matching optional Codex headers, client metadata entries, message IDs with a `msg_` prefix, cache keys and the model discovery version query. It preserves known field names and fixed choices such as `tool_choice: "auto"` only in their expected positions.
 
-Short fragments of up to four characters can overlap with a canonical account UUID, an `additional_tools` ID (`at_` followed by a UUID) or a function call and result ID (`call_` followed by 24 ASCII letters or digits). SecretMask keeps these identifiers intact in their expected fields. A longer match, including a full stored ID, blocks forwarding. An unrecognized matching item or call ID is rejected locally so the gateway never inserts `[SECRET]` into it.
+Short fragments of up to four characters can overlap with generated IDs. SecretMask keeps a matching identifier intact only in the expected protocol position and format.
+
+| Field | Accepted shape for short overlaps |
+|---|---|
+| Account ID | UUID |
+| Additional tools | `at_` and a UUID |
+| Function or custom tool item | `fc_` or `ctc_` and 50 hexadecimal characters |
+| Function or custom tool result | `fco_` or `ctco_` and a UUID |
+| Shared call reference | `call_` and either 24 alphanumeric ASCII characters or 32 hexadecimal characters |
+
+A longer match, including a full stored ID, blocks forwarding. An unrecognized matching item or call ID is rejected locally so the gateway never inserts `[SECRET]` into it.
 
 This exception never applies to free text. Prompts, tool output and conversation history still mask short values, even inside ordinary words and branch names. Sensitive dynamic field names, unsafe numeric substitutions and protected values such as encrypted content still block forwarding. API-key mode retains its original checks.
 

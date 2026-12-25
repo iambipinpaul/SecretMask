@@ -203,6 +203,40 @@ internal static class ChatGptChecks
                     calls[1].GetProperty("call_id").GetString() == callId && calls[1].GetProperty("output").GetString() == "[SECRET]",
                     "compaction keeps generated call IDs paired and filters the output");
                 await Deny("invalid matching call reference shape", body: pair.Replace(callId, "call_abcdef180ghijklmnopqrst!"), status: 422);
+
+                // A custom tool round trip has three different ID shapes, all with
+                // the same synthetic short overlap. Inspect the second request.
+                var itemId = "ctc_180" + new string('a', 47);
+                const string resultId = "ctco_0195a6ce-12d7-7bc3-8151-4191804adabe";
+                var reference = "call_180" + new string('b', 29);
+                var followUp = JsonSerializer.Serialize(new
+                {
+                    input = new object[]
+                    {
+                        new { type = "message", role = "user", content = "check the branch" },
+                        new { type = "custom_tool_call", id = itemId, call_id = reference, name = "fixture", input = "read 180" },
+                        new { type = "custom_tool_call_output", id = resultId, call_id = reference, output = "demo-dotnet-4321 180" }
+                    }
+                });
+                using var followUpReply = await Call(Responses, followUp);
+                check(followUpReply.IsSuccessStatusCode, "Codex custom tool follow-up reaches the mock backend");
+                using var followUpRequest = JsonDocument.Parse(transport.Body);
+                var replay = followUpRequest.RootElement.GetProperty("input");
+                check(replay[1].GetProperty("id").GetString() == itemId && replay[2].GetProperty("id").GetString() == resultId &&
+                    replay[1].GetProperty("call_id").GetString() == reference && replay[2].GetProperty("call_id").GetString() == reference,
+                    "custom tool IDs and the shared call reference survive the round trip");
+                check(replay[1].GetProperty("input").GetString() == "read [SECRET]" &&
+                    replay[2].GetProperty("output").GetString() == "[SECRET] [SECRET]",
+                    "custom tool input and output remain filtered");
+                await Deny("wrong custom tool ID prefix", body: followUp.Replace("ctc_", "bad_"), status: 422);
+                await Deny("non-hex custom tool ID", body: followUp.Replace(itemId, itemId[..^1] + "z"), status: 422);
+                await Deny("malformed custom result UUID", body: followUp.Replace(resultId, resultId[..^1]), status: 422);
+                await Deny("non-hex call reference", body: followUp.Replace(reference, reference[..^1] + "z"), status: 422);
+                await Deny("custom tool ID on wrong item type", body: followUp.Replace("custom_tool_call\"", "message\""), status: 422);
+                File.WriteAllText(source, JsonSerializer.Serialize(new { Item = itemId[4..12] }));
+                await Deny("long secret inside generated custom tool ID", body: followUp, status: 422);
+                File.WriteAllText(source, JsonSerializer.Serialize(new { Reference = reference }));
+                await Deny("stored full reference", body: followUp.Replace(itemId, "ctc_180" + new string('f', 47)), status: 422);
                 File.WriteAllText(source, JsonSerializer.Serialize(new { Fragment = toolId[^7..], Call = callId }));
                 await Deny("long match inside an additional tools ID", body: tools, status: 422);
                 await Deny("full generated call ID in store", body: pair, status: 422);
