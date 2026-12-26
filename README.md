@@ -86,7 +86,7 @@ Only model requests using this provider pass through the gateway. Voice, agent-i
 
 ### Codex protocol fields
 
-In ChatGPT gateway mode, a stored value like `180` can occur in a client version even when the prompt only says “hi”. The gateway drops matching optional Codex headers, client metadata entries, message IDs with a `msg_` prefix, cache keys and the model discovery version query. It preserves known field names and fixed choices such as `tool_choice: "auto"` only in their expected positions.
+In ChatGPT gateway mode, a stored value like `180` can occur in a client version even when the prompt only says “hi”. The gateway drops matching optional Codex headers, client metadata entries, message IDs with a `msg_` prefix, unrecognized cache keys and the model discovery version query. See [Codex prompt caching](#codex-prompt-caching) for generated session IDs. It preserves known field names and fixed choices such as `tool_choice: "auto"` only in their expected positions.
 
 Short fragments of up to four characters can overlap with generated IDs. SecretMask decides what to do using the field's position, item type and ID format. For example, when a PIN appears in a generated `agent_message.id` and in the agent's text, the gateway preserves the ID and masks the text. An `id` inside a tool result is data and receives no such exception.
 
@@ -108,6 +108,16 @@ The catalog follows [Codex's Responses item prefixes](https://github.com/openai/
 Codex needs to replay [reasoning](https://developers.openai.com/api/docs/guides/reasoning) and [compaction](https://developers.openai.com/api/docs/guides/compaction) state unchanged. In a direct input item, a short overlap in `encrypted_content` can pass when the item has the expected ID and a long URL-safe encoded value with valid length and padding. A reasoning item also needs a summary array. These format checks are SecretMask heuristics. They cannot prove that a provider issued the data. A short value in a matching envelope can reach the provider unchanged. A match of five or more characters in that field still blocks the request.
 
 By default, prompts, summaries and tool output mask short values, even inside ordinary words and branch names. When function arguments or tool results contain a JSON string with escapes, the gateway checks one additional JSON layer. Duplicate fields in Codex requests, sensitive tool names, unsafe numeric substitutions or changes to a proposed local shell action stop forwarding. API-key mode retains its original checks.
+
+### Codex prompt caching
+
+Codex can use the same session UUID in its routing headers and top-level `prompt_cache_key`. Dropping those fields on every turn can leave a long conversation repeatedly paying for uncached input. SecretMask does not cache prompts or replies locally.
+
+In live ChatGPT masking mode a one-to-four-character match in a generated UUIDv4 or UUIDv7 triggers a stable replacement UUID. SecretMask derives it from the local gateway identity, the account scope and the original ID. It checks every candidate against the current secret index. The same session gets the same replacement across restarts with the same gateway key and account. Without an account header, a sign-in token change starts a new scope.
+
+Only an exact match to the session header (or the thread header when the session is absent) can receive the replacement in the top-level cache key. A child keeps its own thread ID and shares its parent's session. The gateway continues to use the original IDs locally to verify subagent handoffs. Prompts, tool results and arbitrary metadata still pass through normal filtering.
+
+A longer match, a full UUID credential or no safe replacement leaves the affected optional fields omitted. Preview and block modes retain their previous behavior. Clean IDs are unchanged. A new overlap, a protected replacement or a changed gateway identity can cause a one-time cache warm-up. Actual reuse also depends on the provider, model and repeated input. Compare cached input with total input on follow-up turns.
 
 ### Codex subagents
 

@@ -17,7 +17,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.12": {}
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.13": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -42,7 +42,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.12": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.13": {
       "mode": "live",
       "configureCodex": true
     }
@@ -105,7 +105,7 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.12": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.13": {
       "nativeAot": true
     }
   }
@@ -119,6 +119,8 @@ To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the p
 ## Upgrading
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
+
+Version 0.1.13 keeps [Codex prompt caching](../README.md#codex-prompt-caching) working when a short stored value overlaps a generated session or thread ID. It works automatically in live masking mode. A conversation that switches to a replacement ID may need to warm the cache again.
 
 Version 0.1.12 fixes a reviewer startup failure when a short stored value overlaps an [encrypted Codex handoff](../README.md#codex-subagents). After upgrading, ask Codex to start a fresh reviewer. A message created before the gateway started cannot be verified from old chat history.
 
