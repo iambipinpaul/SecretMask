@@ -109,6 +109,12 @@ Codex needs to replay [reasoning](https://developers.openai.com/api/docs/guides/
 
 By default, prompts, summaries and tool output mask short values, even inside ordinary words and branch names. When function arguments or tool results contain a JSON string with escapes, the gateway checks one additional JSON layer. Duplicate fields in Codex requests, sensitive tool names, unsafe numeric substitutions or changes to a proposed local shell action stop forwarding. API-key mode retains its original checks.
 
+### Numbers in Codex history
+
+Codex sends earlier tool calls again when you continue a chat or compact its history. Suppose a stored PIN is `180` and a past `wait` call contains `{"cell_id":"job","yield_time_ms":18000}`. SecretMask sends `{"cell_id":"job"}` for that call. It leaves the local transcript alone. Each omitted value counts as a match, so block mode still stops the request.
+
+This applies only to matching optional timers and token limits in the serialized arguments of recognized `wait`, `wait_agent`, `exec_command`, `write_stdin`, `shell` and `shell_command` calls, and to `create_time` in a recognized input item's internal metadata. Unmatched values stay in place. A PIN in text becomes `[SECRET]`. A matching JSON number in a required argument, nested data, a structured tool result or a proposed approval action still stops the request with HTTP 422.
+
 ### Permissions and model switching
 
 Codex controls permissions. Keep the mode you need. In **Ask for approval**, you review prompts in Codex. In **Approve for me**, Codex can send a separate [automatic review](https://learn.chatgpt.com/docs/sandboxing/auto-review) request. In **Full access**, the gateway still filters routed model requests. It cannot restrict a shell command's own network traffic.

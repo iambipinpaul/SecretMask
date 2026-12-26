@@ -17,7 +17,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.10": {}
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.11": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -42,7 +42,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.10": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.11": {
       "mode": "live",
       "configureCodex": true
     }
@@ -105,7 +105,7 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.10": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.11": {
       "nativeAot": true
     }
   }
@@ -114,11 +114,13 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 
 Both builds support preview, live forwarding, and manual or automatic Codex setup. Keep your existing `mode` and `configureCodex` values when switching. The package contains both builds for Linux x64 and Arm64. Installation checks and copies only the selected binary. If that binary is unavailable or damaged, installation fails.
 
-To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the previous release, pin the full `:0.1.9` tag. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
+To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the previous release, pin the full `:0.1.10` tag. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
 
 ## Upgrading
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
+
+Version 0.1.11 fixes recurring HTTP 422 errors when a stored number matches a [timer, token limit or timestamp in Codex history](../README.md#numbers-in-codex-history). Retry the affected turn after upgrading. A protected number in a required field can still block the request.
 
 Version 0.1.10 lets live sessions start with empty stores and continue after file deletion by default. See [live mode](#use-live-mode) for the independent `allowEmptySecrets` and `allowRemovedSecretFiles` settings.
 

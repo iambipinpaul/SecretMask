@@ -31,7 +31,7 @@ internal static class LongSessionChecks
                 throw new Exception($"Expected one safely masked request at checkpoint {checkedTurns}, got status {r.Status}.");
             using var doc = JsonDocument.Parse(r.Body);
             var items = doc.RootElement.GetProperty("input").EnumerateArray().ToArray();
-            if (items.Length != history.Count ||
+            if (items.Length != history.Count || r.Body.Contains("yield_time_ms") || r.Body.Contains("create_time") ||
                 !items.Where(i => i.GetProperty("type").ValueEquals("agent_message"))
                     .Select(i => i.GetProperty("id").GetString()).SequenceEqual(expectedAgents) ||
                 !items.Where(i => i.TryGetProperty("call_id", out _)).Select(i => i.GetProperty("call_id").GetString()).SequenceEqual(expectedRefs) ||
@@ -79,9 +79,13 @@ internal static class LongSessionChecks
                 expectedRefs.AddRange([custom, function, function, custom]);
                 history.Add(new { type = "custom_tool_call", id = "ctc_180" + turn.ToString("x47"),
                     call_id = custom, name = "fixture", input = "read " + Old });
+                bool wait = turn % 2 == 0;
                 history.Add(new { type = "function_call", id = "fc_180" + turn.ToString("x47"),
-                    call_id = function, name = "query", arguments = JsonSerializer.Serialize(new { text = Dotnet }) });
-                history.Add(new { type = "function_call_output", call_id = function, output = "result: " + Dotnet });
+                    call_id = function, name = wait ? "wait" : "query",
+                    arguments = wait ? JsonSerializer.Serialize(new { cell_id = "job", yield_time_ms = 18000 })
+                                     : JsonSerializer.Serialize(new { text = Dotnet }) });
+                history.Add(new { type = "function_call_output", call_id = function, output = "result: " + Dotnet,
+                    internal_chat_message_metadata_passthrough = new { create_time = 1800000000 + turn } });
                 history.Add(new { type = "custom_tool_call_output", call_id = custom, output = turn < 10 ? Old : Current });
                 completedTools += 2;
                 await Verify(Route);
@@ -135,6 +139,8 @@ internal static class LongSessionChecks
                 clean.GetProperty("reasoning").GetProperty("summary").GetString() == "auto",
                 "review preserves planned command and model settings while masking surrounding history and a trailing developer note");
             await Blocked("secret in proposed command", Review(safe.Replace("ok", Current)), 422);
+            await Blocked("matching timer in a proposed action",
+                Review("""{"tool":"wait","cell_id":"job","yield_time_ms":18000}"""), 422);
             await Blocked("escaped secret in action", Review(safe.Replace("ok", @"demo\u002ddotnet-4321")), 422);
             await Blocked("pre-masked action", Review(safe.Replace("ok", "[SECRET]")), 422);
             await Blocked("unknown reviewer framing", Review(safe, label: "moved"), 422);

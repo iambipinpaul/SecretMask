@@ -115,6 +115,11 @@ internal sealed class TextFilter
         return (-1, 0);
     }
 
+    static void RecordMatch(ref int matches)
+    {
+        if (++matches > 100_000) throw new UnsafePayload();
+    }
+
     string Replace(string text, ref int matches, bool prose = false)
     {
         int before = matches;
@@ -125,7 +130,7 @@ internal sealed class TextFilter
             result ??= new StringBuilder();
             result.Append(text, offset, match.Index - offset).Append(Mask);
             offset = match.Index + match.Length;
-            if (++matches > 100_000) throw new UnsafePayload();
+            RecordMatch(ref matches);
         }
         if (result is null) return text;
         string masked = result.Append(text, offset, text.Length - offset).ToString();
@@ -159,7 +164,7 @@ internal sealed class TextFilter
 
     // A tool may declare an argument called "attachments" without sending any files.
     // Follow only schema edges. Defaults, examples and tool results remain ordinary data.
-    enum Part { Data, Request, Input, Content, Summary, ClientMetadata, Tool, Schema, Properties, Definitions, Reasoning, TextOptions, ChatMessage, ChatContent }
+    enum Part { Data, Request, Input, Content, Summary, ClientMetadata, ItemMetadata, Tool, Schema, Properties, Definitions, Reasoning, TextOptions, ChatMessage, ChatContent }
 
     static Part Child(Part parent, JsonElement item, JsonProperty field)
     {
@@ -184,6 +189,9 @@ internal sealed class TextFilter
         return (parent, field.Name) switch
         {
             (Part.Request, "client_metadata") => Part.ClientMetadata,
+            (Part.Input, "internal_chat_message_metadata_passthrough") when
+                item.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String &&
+                CodexProtocol.IsInputType(type.GetString()!) => Part.ItemMetadata,
             (Part.Request, "reasoning") => Part.Reasoning,
             (Part.Request, "text") => Part.TextOptions,
             (Part.Tool, "function") when HasType("function") => Part.Tool,
@@ -288,7 +296,7 @@ internal sealed class TextFilter
                 if (part == Part.Input && value.Contains(Mask, StringComparison.Ordinal))
                     throw new UnsafePayload(Rejection.DamagedId);
                 if (!Contains(value) && !(part == Part.ClientMetadata && Contains(name))) return false;
-                if (++matches > 100_000) throw new UnsafePayload();
+                RecordMatch(ref matches);
                 return true;
             case Handling.Id:
                 if (value.Contains(Mask, StringComparison.Ordinal)) throw new UnsafePayload(Rejection.DamagedId);
@@ -313,7 +321,8 @@ internal sealed class TextFilter
                 break;
             case Handling.Arguments:
             case Handling.Result:
-                return WriteEmbeddedJson(name, value, policy, writer, ref matches);
+                var call = policy == Handling.Arguments && kind == "function_call" ? item : default;
+                return WriteEmbeddedJson(name, value, policy, writer, ref matches, call);
             default:
                 throw new UnsafePayload();
         }
@@ -322,8 +331,10 @@ internal sealed class TextFilter
     }
 
     // A function argument or tool result can itself be a JSON document.
-    // Decode one layer without granting protocol exceptions to the inner data.
-    bool WriteEmbeddedJson(string name, string value, Handling policy, Utf8JsonWriter writer, ref int matches)
+    // Only the direct arguments object can omit optional numeric controls.
+    // The inner data never inherits the outer request's protocol exceptions.
+    bool WriteEmbeddedJson(string name, string value, Handling policy, Utf8JsonWriter writer, ref int matches,
+        JsonElement call)
     {
         if (!value.Contains('\\') && (policy == Handling.Result || !Contains(value))) return false;
         if (value.AsSpan().TrimStart() is not ['{' or '[' or '"', ..]) return false;
@@ -339,7 +350,7 @@ internal sealed class TextFilter
         using var buffer = new MemoryStream();
         int before = matches;
         using (var inner = new Utf8JsonWriter(buffer, new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-            Write(data.RootElement, inner, ref matches, Part.Data, codex: false);
+            Write(data.RootElement, inner, ref matches, Part.Data, codex: false, call: call);
         if (matches == before)
         {
             if (Contains(value)) throw new UnsafePayload(Rejection.ProtectedField);
@@ -378,7 +389,17 @@ internal sealed class TextFilter
         };
     }
 
-    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex, bool allowSmart = false)
+    static bool OptionalNumber(bool codex, Part part, JsonElement call, JsonElement item, JsonProperty field)
+    {
+        if (call.ValueKind == JsonValueKind.Object)
+            return CodexProtocol.IsOptionalCallNumber(call, item, field);
+        // Client-supplied creation times can have fractional seconds.
+        return codex && part == Part.ItemMetadata && field.NameEquals("create_time") &&
+            field.Value.TryGetDouble(out double timestamp) && double.IsFinite(timestamp) && timestamp >= 0;
+    }
+
+    void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex,
+        bool allowSmart = false, JsonElement call = default)
     {
         switch (item.ValueKind)
         {
@@ -404,6 +425,12 @@ internal sealed class TextFilter
                         && !(codex && part == Part.ClientMetadata && p.Value.ValueKind == JsonValueKind.String))
                         throw new UnsafePayload(Rejection.PropertyName);
                     if (codex && WriteControl(item, p, part, kind, writer, ref matches)) continue;
+                    if (p.Value.ValueKind == JsonValueKind.Number && OptionalNumber(codex, part, call, item, p) &&
+                        Contains(p.Value.GetRawText()))
+                    {
+                        RecordMatch(ref matches);
+                        continue;
+                    }
                     writer.WritePropertyName(p.Name);
                     int before = matches;
                     if (allowSmart && p.Value.ValueKind == JsonValueKind.String && IsProse(part, item, p.Name))
