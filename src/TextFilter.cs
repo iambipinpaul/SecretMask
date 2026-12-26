@@ -10,7 +10,7 @@ namespace SecretMask;
 internal sealed class SecretIndex(Settings settings)
 {
     readonly Lock gate = new();
-    readonly HashSet<string> paths = new(StringComparer.Ordinal);
+    readonly StoreDiscovery? discovery = settings.Discover ? new() : null;
     readonly HashSet<string> strict = new(StringComparer.Ordinal);
     readonly HashSet<string> smart = new(StringComparer.Ordinal);
     TextFilter? current;
@@ -19,13 +19,10 @@ internal sealed class SecretIndex(Settings settings)
     {
         lock (gate)
         {
-            if (settings.Discover)
-            {
-                var found = SecretSources.DiscoverFiles().ToHashSet(StringComparer.Ordinal);
-                if (!paths.IsSubsetOf(found)) throw new InvalidDataException("A store disappeared.");
-                paths.UnionWith(found);
-            }
-            var read = SecretSources.Load([.. settings.Files, .. paths], false, settings.Block ? null : settings.SmartKeys);
+            var keys = settings.Block ? null : settings.SmartKeys;
+            var read = discovery is null
+                ? SecretSources.Load(settings.Files, false, keys)
+                : discovery.Load(settings.Files, keys);
             if (current is null || !strict.IsSupersetOf(read.Strict) || !smart.IsSupersetOf(read.Smart))
             {
                 // A previous smart term may become a credential, even when the

@@ -161,7 +161,15 @@ dotnet run/SecretMask.dll --discover --preview
 | ASP.NET Core on Windows | `%APPDATA%\Microsoft\UserSecrets\<UserSecretsId>\secrets.json` |
 | [Aspire 17](https://github.com/microsoft/aspire/blob/v17.0.2/src/Shared/UserSecrets/AspireSecretsPathHelper.cs) | `~/.aspire/secrets/<AppHostId>/Development.json` under your user profile |
 
-SecretMask skips appsettings files. It collects nonblank strings and numbers from nested JSON, including arrays, plus common password, key and token fields inside connection strings. It ignores nulls and booleans. Matching is case-sensitive. Short values such as `1` can cause unrelated requests to be blocked. Use `--file` to narrow the scope. The files are reread before each supported request. Old values stay in memory until shutdown to protect replayed chat history. If a tracked file disappears or cannot be parsed, requests stop. Restart after deliberately removing a store. Linked discovery folders and linked source files are unsupported.
+SecretMask skips appsettings files. It collects nonblank strings and numbers from nested JSON, including arrays, plus common password, key and token fields inside connection strings. It ignores nulls and booleans. Matching is case-sensitive. Short values such as `1` can cause unrelated requests to be blocked. Use `--file` to narrow the scope.
+
+### Editing secrets while the gateway runs
+
+Save changes to `secrets.json` or `Development.json` as usual. SecretMask rereads the stores on each supported request and health check. A successful refresh protects new values and keeps previously loaded values in memory until shutdown for replayed chat history. Changes made and undone between reads can go unseen. If a save leaves invalid JSON, forwarding stops with HTTP 503 and resumes on the next valid refresh.
+
+[Aspire isolation](https://github.com/microsoft/aspire/blob/v17.0.1/src/Shared/UserSecrets/IsolatedUserSecretsHelper.cs) creates and removes a copy of the project's .NET store. With `--discover`, SecretMask tolerates the removal of a GUID-named .NET store only if its full JSON text matched another discovered .NET store when first seen, the copy stayed unchanged, and a matching peer path is still present and readable. The original can rotate. A GUID alone proves nothing, and two independent stores with identical contents can look like copies.
+
+Explicit `--file` paths always remain required. Other missing stores, unreadable or linked sources, and an empty aggregate still block forwarding. Restore the required file or restart after confirming an intentional removal. Restarting clears the in-memory history.
 
 ### Optional smart matching for public settings
 

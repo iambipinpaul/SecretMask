@@ -10,7 +10,7 @@ internal static class SecretSources
         Load(files, discover, null).Strict.ToArray();
 
     public static (HashSet<string> Strict, HashSet<string> Smart) Load(
-        string[] files, bool discover, IReadOnlySet<string>? smartKeys)
+        string[] files, bool discover, IReadOnlySet<string>? smartKeys, Action<string, string>? observe = null)
     {
         var values = new HashSet<string>(StringComparer.Ordinal);
         var smart = new HashSet<string>(StringComparer.Ordinal);
@@ -30,6 +30,7 @@ internal static class SecretSources
                 if (new FileInfo(path).Length > 4 * 1024 * 1024)
                     throw new InvalidDataException("Secret file exceeds 4 MiB.");
                 var json = File.ReadAllText(path, new UTF8Encoding(false, true));
+                observe?.Invoke(path, json);
                 using var document = JsonDocument.Parse(json, options);
                 Collect(document.RootElement, values, smart, smartKeys, "");
             }

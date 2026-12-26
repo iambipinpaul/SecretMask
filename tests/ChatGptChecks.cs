@@ -177,6 +177,37 @@ internal static class ChatGptChecks
                     transport.Body.Contains("[SECRET] and [SECRET]") && !transport.Body.Contains("demo-") &&
                     transport.Auth == "Bearer synthetic-chatgpt" && transport.AccountId == Account &&
                     !transport.Headers.Contains(key), "live discovery masks both stores and streams a ChatGPT reply via the mock backend");
+
+                // Aspire --isolated copies User Secrets to a fresh GUID, then removes the folder on stop.
+                var original = Path.Combine(dotnet.FullName, "secrets.json");
+                var isolated = Directory.CreateDirectory(Path.Combine(dotnet.Parent!.FullName, Guid.NewGuid().ToString()));
+                var copy = Path.Combine(isolated.FullName, "secrets.json");
+                File.Copy(original, copy);
+                using (var healthReply = await local.GetAsync("/health"))
+                    check(healthReply.IsSuccessStatusCode && transport.Calls == 1, "health discovers the isolated copy locally");
+
+                File.WriteAllText(original, "{");
+                await Deny("incomplete manual save while a copy exists", status: 503);
+                File.WriteAllText(original + ".tmp", """{"Token":"demo-dotnet-7654"}""");
+                File.Move(original + ".tmp", original, overwrite: true);
+                File.WriteAllText(source, """{"Parameters":{"Other":"demo-aspire-1234"}}""");
+                const string rotationHistory = """{"input":"demo-dotnet-4321 demo-dotnet-7654 demo-aspire-8765 demo-aspire-1234"}""";
+                const string redacted = """{"input":"[SECRET] [SECRET] [SECRET] [SECRET]"}""";
+                using (var repaired = await Call(Responses, rotationHistory))
+                    check(repaired.IsSuccessStatusCode && transport.Calls == 2 && transport.Body == redacted,
+                        "manual .NET and Aspire edits mask old and new values on the next request");
+                isolated.Delete(recursive: true);
+                using (var afterStop = await Call(Responses, rotationHistory))
+                    check(afterStop.IsSuccessStatusCode && transport.Calls == 3 && transport.Body == redacted,
+                        "stopping isolated Aspire after rotation preserves history and live forwarding");
+                using (var ready = await local.GetAsync("/health"))
+                    check(ready.IsSuccessStatusCode && transport.Calls == 3, "health remains ready after isolated cleanup");
+                File.WriteAllText(original, """{"Token":"demo-dotnet-9988"}""");
+                using (var edited = await Call(Responses + "/compact", """{"input":"demo-dotnet-4321 demo-dotnet-7654 demo-dotnet-9988"}"""))
+                    check(edited.IsSuccessStatusCode && transport.Calls == 4 &&
+                        transport.Body == """{"input":"[SECRET] [SECRET] [SECRET]"}""",
+                        "compaction sees subsequent manual rotations without a restart");
+
                 // One short value collides with a version, another with the account UUID.
                 // The same strings are still sensitive when they occur in actual content.
                 File.WriteAllText(source, """

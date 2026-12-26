@@ -17,7 +17,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.9": {}
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.10": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -42,7 +42,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.9": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.10": {
       "mode": "live",
       "configureCodex": true
     }
@@ -59,7 +59,9 @@ secretmask-gateway status
 codex login status
 ```
 
-**If forwarding is blocked**, check that at least one readable store has a usable string or number. The live listener waits locally and returns HTTP 503 until it can load values. This lets container startup and SSH finish. It rechecks stores on requests. A missing previously loaded file also blocks forwarding. Restore the file or rebuild after intentional removal. A healthy status cannot tell you whether every intended secret is present.
+**Editing secrets** works without restarting the gateway. It rereads the container's stores on each supported request and health check. Previously loaded values stay protected until the process exits. Save a valid file before using the new value. With bind mounts, check that the container can see the updated file.
+
+**If forwarding is blocked**, check for a missing required store, an incomplete save, or a permissions problem. The live listener returns HTTP 503 until it can read the required files and load at least one usable value. Restore the file or restart the gateway after confirming an intentional removal. A healthy status cannot tell you whether every intended secret is present.
 
 Codex supplies its ChatGPT credential to the local gateway, which sends it to the [first-party Codex backend](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway) with the masked request. No OpenAI API key is needed. Your subscription and workspace restrictions apply. Only use this in a trusted container. The gateway handles the session credential in memory.
 
@@ -92,7 +94,7 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.9": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.10": {
       "nativeAot": true
     }
   }
@@ -101,11 +103,13 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 
 Both builds support preview, live forwarding, and manual or automatic Codex setup. Keep your existing `mode` and `configureCodex` values when switching. The package contains both builds for Linux x64 and Arm64. Installation checks and copies only the selected binary. If that binary is unavailable or damaged, installation fails.
 
-To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the previous release, pin the full `:0.1.8` tag. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
+To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the previous release, pin the full `:0.1.9` tag. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
 
 ## Upgrading
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
+
+Version 0.1.10 keeps forwarding when Aspire removes an unchanged isolated copy that SecretMask [identified during discovery](../README.md#editing-secrets-while-the-gateway-runs). This also works when you rotate the original while the copy exists.
 
 Version 0.1.9 fixes HTTP 422 errors caused by short matches in recognized agent message and tool IDs. It also preserves known model and service tier settings. Strict matching remains the default for text. [Smart matching](#optional-smart-matching) is opt-in for selected public settings.
 
