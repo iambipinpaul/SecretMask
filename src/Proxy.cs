@@ -14,6 +14,7 @@ internal sealed partial class Proxy
     readonly HttpClient upstream;
     readonly SecretIndex index;
     readonly GatewayState? gateway;
+    readonly AgentHandoffs handoffs = new(TimeProvider.System);
 
     static readonly string[] CodexHeaders =
     [
@@ -166,7 +167,9 @@ internal sealed partial class Proxy
             return;
         }
         bool strictBlock = settings.Block || (anthropic && !settings.MaskAnthropic);
-        var result = filter.Filter(input.ToArray(), codex: chatGpt, allowSmart: !strictBlock);
+        var route = chatGpt && !settings.Preview && !strictBlock ? AgentHandoffs.Route.Read(req.Headers) : null;
+        var result = filter.Filter(input.ToArray(), codex: chatGpt, allowSmart: !strictBlock,
+            verify: route?.Parent != null ? item => handoffs.VerifiedPart(route, filter, item) : null);
         bool block = result.Matches > 0 && strictBlock;
         if (settings.Preview)
         {
@@ -186,7 +189,9 @@ internal sealed partial class Proxy
         }
         message.Content = new ByteArrayContent(result.Body);
         message.Content.Headers.ContentType = new("application/json");
-        await Relay(ctx, message);
+        var observer = path == Responses && result.Stream && route != null
+            ? new HandoffStream(handoffs, route, filter) : null;
+        await Relay(ctx, message, observer);
     }
 
     TextFilter? Refresh(out bool empty)
@@ -232,7 +237,7 @@ internal sealed partial class Proxy
         }
     }
 
-    async Task Relay(HttpContext ctx, HttpRequestMessage message)
+    async Task Relay(HttpContext ctx, HttpRequestMessage message, HandoffStream? observer = null)
     {
         var cancel = ctx.RequestAborted;
         using var response = await upstream.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancel);
@@ -255,7 +260,17 @@ internal sealed partial class Proxy
         if (response.StatusCode is HttpStatusCode.NotModified or HttpStatusCode.NoContent) return;
         ctx.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
         // Stream SSE chunks as they arrive. Never put secrets back in tool calls.
-        await response.Content.CopyToAsync(ctx.Response.Body, cancel);
+        // ChatGPT can omit Content-Type on a streaming Responses reply. The
+        // observer still requires a complete SSE event and a known tool call.
+        var media = response.Content.Headers.ContentType?.MediaType;
+        if (observer != null && response.StatusCode == HttpStatusCode.OK &&
+            response.Content.Headers.ContentEncoding.Count == 0 &&
+            (media == null || media.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase)))
+        {
+            var stream = await response.Content.ReadAsStreamAsync(cancel);
+            await observer.Relay(stream, ctx.Response.Body, cancel);
+        }
+        else await response.Content.CopyToAsync(ctx.Response.Body, cancel);
     }
 
     static Task Reject(HttpContext ctx, int code, string reason)

@@ -60,6 +60,7 @@ internal sealed class TextFilter
     const string Mask = "[SECRET]";
     readonly SearchValues<string> search;
     readonly SearchValues<string>? longSearch;
+    readonly HashSet<string> shortTerms;
     readonly Dictionary<char, string[]> byFirst;
     readonly IReadOnlySet<string>? smart;
     public bool HasShortValues { get; }
@@ -80,6 +81,7 @@ internal sealed class TextFilter
         var longer = terms.Where(t => t.Length >= 5).ToArray();
         if (longer.Length > 0)
             longSearch = longer.Length == terms.Count ? search : SearchValues.Create(longer, StringComparison.Ordinal);
+        shortTerms = terms.Where(t => t.Length <= 4).ToHashSet(StringComparer.Ordinal);
         byFirst = terms.GroupBy(s => s[0]).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Length).ToArray());
     }
 
@@ -92,6 +94,21 @@ internal sealed class TextFilter
     // Scan all offsets once, even in long opaque replay fields. A short hit
     // must never hide an overlapping longer secret.
     bool HasLongMatch(string value) => longSearch is not null && value.AsSpan().IndexOfAny(longSearch) >= 0;
+
+    // A live SecretIndex retains every term until shutdown. Counting every
+    // overlapping short hit lets a receipt fail closed on newly protected
+    // substrings without keeping old indexes or any matched text in the receipt.
+    internal int? HandoffMatches(string value)
+    {
+        if (HasLongMatch(value)) return null;
+        if (shortTerms.Count == 0 || !Contains(value)) return 0;
+        var lookup = shortTerms.GetAlternateLookup<ReadOnlySpan<char>>();
+        int count = 0;
+        for (int i = 0; i < value.Length; i++)
+            for (int width = 1; width <= Math.Min(4, value.Length - i); width++)
+                if (lookup.Contains(value.AsSpan(i, width))) count++;
+        return count;
+    }
 
     // Only an explicit prose field can use the word rule. Contains() stays
     // strict for keys, headers, protocol validation and automatic approvals.
@@ -149,7 +166,8 @@ internal sealed class TextFilter
         catch (JsonException) when (codex) { throw new UnsafePayload(Rejection.AmbiguousItem); }
     }
 
-    public Filtered Filter(byte[] body, bool codex = false, bool allowSmart = true)
+    public Filtered Filter(byte[] body, bool codex = false, bool allowSmart = true,
+        Func<JsonElement, JsonElement>? verify = null)
     {
         using var doc = ParseRequest(body, codex);
         if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new UnsafePayload();
@@ -157,7 +175,7 @@ internal sealed class TextFilter
         using var output = new MemoryStream();
         int matches = 0;
         using (var writer = new Utf8JsonWriter(output, new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-            Write(doc.RootElement, writer, ref matches, Part.Request, codex, allowSmart && smart != null);
+            Write(doc.RootElement, writer, ref matches, Part.Request, codex, allowSmart && smart != null, verify: verify);
         bool stream = doc.RootElement.TryGetProperty("stream", out var value) && value.ValueKind == JsonValueKind.True;
         return new(matches == 0 ? body : output.ToArray(), matches, stream);
     }
@@ -399,13 +417,15 @@ internal sealed class TextFilter
     }
 
     void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex,
-        bool allowSmart = false, JsonElement call = default)
+        bool allowSmart = false, JsonElement call = default,
+        Func<JsonElement, JsonElement>? verify = null, JsonElement verified = default)
     {
         switch (item.ValueKind)
         {
             case JsonValueKind.Object:
                 string? kind = codex && part == Part.Input && item.TryGetProperty("type", out var type)
                     && type.ValueKind == JsonValueKind.String ? type.GetString() : null;
+                if (kind == "agent_message" && verify != null) verified = verify(item);
                 writer.WriteStartObject();
                 foreach (var p in item.EnumerateObject())
                 {
@@ -424,6 +444,12 @@ internal sealed class TextFilter
                     if (!(codex && ProtocolName(part, kind, p.Name)) && Contains(p.Name)
                         && !(codex && part == Part.ClientMetadata && p.Value.ValueKind == JsonValueKind.String))
                         throw new UnsafePayload(Rejection.PropertyName);
+                    if (codex && part == Part.Content && p.NameEquals("encrypted_content") && item.Equals(verified))
+                    {
+                        // Only the verified JSON node can retain its exact upstream value.
+                        p.WriteTo(writer);
+                        continue;
+                    }
                     if (codex && WriteControl(item, p, part, kind, writer, ref matches)) continue;
                     if (p.Value.ValueKind == JsonValueKind.Number && OptionalNumber(codex, part, call, item, p) &&
                         Contains(p.Value.GetRawText()))
@@ -440,7 +466,7 @@ internal sealed class TextFilter
                         var child = Child(part, item, p);
                         bool smartChild = allowSmart &&
                             (child is not (Part.Content or Part.ChatContent) || IsProse(part, item, p.Name));
-                        Write(p.Value, writer, ref matches, child, codex, smartChild);
+                        Write(p.Value, writer, ref matches, child, codex, smartChild, verify: verify, verified: verified);
                     }
                     if (codex && before != matches && (part == Part.Reasoning && p.Name is "context" or "effort" or "summary"
                         || part == Part.TextOptions && p.Name == "verbosity"
@@ -459,7 +485,8 @@ internal sealed class TextFilter
                 {
                     if (codex && part == Part.Input && child.ValueKind == JsonValueKind.Array)
                         throw new UnsafePayload(Rejection.AmbiguousItem);
-                    Write(child, writer, ref matches, child.ValueKind == JsonValueKind.Object ? part : Part.Data, codex, allowSmart);
+                    Write(child, writer, ref matches, child.ValueKind == JsonValueKind.Object ? part : Part.Data,
+                        codex, allowSmart, verify: verify, verified: verified);
                 }
                 writer.WriteEndArray();
                 break;
