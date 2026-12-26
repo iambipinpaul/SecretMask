@@ -70,13 +70,15 @@ def exercise(proc, home):
     chat(resumed, "resume")
     fresh = call("thread/start", model=models[0], cwd=str(home / "work"))["thread"]["id"]
     assert fresh not in (first, fork)
-    write_fixture("root")
+    write_fixture("root", fresh[:4])
     chat(fresh, "spawn")
     print("PASS fresh chats, continuation, fork, resume and Codex-spawned reviewer")
 
     start = call("thread/start", ephemeral=True, model=models[0], cwd=str(home / "work"),
                  sandbox="workspace-write", approvalPolicy="on-request", approvalsReviewer="user")
     thread_id = start["thread"]["id"]
+    # Generate a collision in this exact test thread for the whole mode matrix.
+    write_fixture("root", thread_id[:4])
     levels = [(model, level) for i in range(max(map(len, efforts.values()))) for model in models
               for level in efforts[model][i:i + 1]]
     cases = [(model, mode, level) for mode in ("accept", "allow", "full", "decline", "deny")
@@ -132,6 +134,7 @@ def exercise(proc, home):
             assert stages[1:-1] == (["review"] if mode in ("allow", "deny") else [])
         if (n + 1) % len(levels) == 0:
             print("PASS", len(levels), "model and effort pairs with", mode)
+    print("PASS stable masked thread and cache IDs across model, effort and approval changes")
     print("PASS", len(cases), "turns including reviewer errors, blocked action, schema collision and recovery.", compactions, "compactions")
 
 
