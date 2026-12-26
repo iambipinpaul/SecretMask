@@ -206,6 +206,7 @@ try
     CodexReplayChecks.Run(Check);
     await ChatGptChecks.Run(home, Check);
     await AgentHandoffChecks.Run(home, Check);
+    await CacheRoutingChecks.Run(home, Check);
     if (OperatingSystem.IsMacOS())
     {
         // Rendering never bootstraps launchd or mutates a real login session.

@@ -34,6 +34,19 @@ internal sealed class GatewayState : IDisposable
         values[0] is { } token && token.Length == key.Length &&
         CryptographicOperations.FixedTimeEquals(key, Encoding.ASCII.GetBytes(token));
 
+    // Domain-separated from authentication. Only pseudonyms for generated
+    // Codex route IDs, stable across restarts of this particular gateway.
+    internal string CacheAlias(string scope, string id, int attempt)
+    {
+        var message = Encoding.UTF8.GetBytes($"SecretMask/CodexCache/v1/{scope}/{id}/{attempt}");
+        var bytes = HMACSHA256.HashData(key, message);
+        // Use the UUID custom layout, with an alternate version when the
+        // version digit itself is protected. Always scan the final string.
+        bytes[6] = (byte)((bytes[6] & 15) | (attempt % 2 == 0 ? 0x80 : 0x40));
+        bytes[8] = (byte)((bytes[8] & 63) | 0x80);
+        return new Guid(bytes.AsSpan(0, 16), bigEndian: true).ToString("D");
+    }
+
     public static int Command(string[] args)
     {
         int port = 5279;
