@@ -160,6 +160,17 @@ def check(binary, root):
                     assert post(None, route, bad)[0] == 422
             print("PASS  multi-agent replay, escaped arguments, nested IDs and blocked invalid history")
 
+            wait = {"type": "function_call", "name": "wait", "call_id": "call_job",
+                    "arguments": json.dumps({"cell_id": "job", "yield_time_ms": 18000})}
+            result = {"type": "function_call_output", "call_id": "call_job", "output": CANARY,
+                      "internal_chat_message_metadata_passthrough": {"create_time": 1712345678.1802}}
+            for route in ("/v1/responses", "/v1/responses/compact"):
+                status, data = post([wait, result], route)
+                assert status == 200 and data["matches"] == 3 and not data["forwarded"]
+                assert post([dict(wait, name="other")], route)[0] == 422
+                assert post([wait, dict(result, output={"pin": 180})], route)[0] == 422
+            print("PASS  replayed waits and timestamps, blocked numeric credentials on both routes")
+
             def parallel(i):
                 route = "/v1/responses" if i % 2 == 0 else "/v1/responses/compact"
                 count = i % 7

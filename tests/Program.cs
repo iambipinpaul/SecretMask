@@ -200,6 +200,7 @@ try
     StoreDiscoveryChecks.Run(home, Check);
     CodexToolChecks.Run(Check);
     ProtocolPolicyChecks.Run(Check);
+    NumericPolicyChecks.Run(Check);
     SmartMatchingChecks.Run(home, Check);
     await SmartMatchingChecks.Routes(home, Check);
     CodexReplayChecks.Run(Check);

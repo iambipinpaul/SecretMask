@@ -78,7 +78,8 @@ internal static class ChatGptChecks
             "--allow-empty-secrets", "--allow-removed-secret-files", "--smart-keys", "Display:Mode"]) with { Port = 0 };
         var smart = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file,
             "--smart-keys", "Display:Mode"]) with { Port = 0 };
-        foreach (var scenario in new[] { settings with { Preview = true }, settings, removable, empty, live, smart })
+        foreach (var scenario in new[] { settings with { Preview = true }, settings, removable, empty, live, smart,
+            settings with { Block = true } })
         {
             var transport = new ChatTransport();
             using var upstream = new HttpClient(transport);
@@ -119,6 +120,17 @@ internal static class ChatGptChecks
                     !text.Contains(Secret) && !text.Contains(key), "ChatGPT rejects " + name + " locally");
             }
 
+            const string timedCall = """
+                {"input":[{"type":"function_call","name":"wait","call_id":"call_fixture",
+                "arguments":"{\"cell_id\":\"job\",\"yield_time_ms\":18000,\"max_tokens\":500}"}]}
+                """;
+            if (scenario.Block)
+            {
+                File.WriteAllText(file, """{"Pin":180}""");
+                await Deny("a timer collision alone in block mode", body: timedCall, status: 403);
+                await app.StopAsync();
+                continue;
+            }
             if (scenario.AllowRemovedSecretFiles)
             {
                 var project = Directory.CreateDirectory(Path.Combine(home, ".microsoft", "usersecrets", "removable"));
@@ -328,6 +340,21 @@ internal static class ChatGptChecks
                 File.WriteAllText(source, """
                     {"terms":["demo-aspire-8765",180,"894","auto","turn","input","demo-header-secret"]}
                     """);
+                foreach (var route in new[] { Responses, Responses + "/compact" })
+                {
+                    int before = transport.Calls;
+                    using var timerReply = await Call(route, timedCall);
+                    using var sent = JsonDocument.Parse(transport.Body);
+                    var tool = sent.RootElement.GetProperty("input")[0];
+                    check(timerReply.IsSuccessStatusCode && transport.Calls == before + 1 &&
+                        !transport.Body.Contains("180") && tool.GetProperty("call_id").ValueEquals("call_fixture") &&
+                        tool.GetProperty("arguments").ValueEquals("""{"cell_id":"job","max_tokens":500}"""),
+                        "a timer-only collision rebuilds the outbound request on " + route);
+                    await Deny("PIN alongside a matching optional timer on " + route, route,
+                        timedCall.Replace("max_tokens", "pin").Replace("500", "180"), status: 422);
+                    await Deny("unrecognized tool with matching timer on " + route, route,
+                        timedCall.Replace("wait", "extension"), status: 422);
+                }
                 const string turn = """
                     {
                       "input":[
