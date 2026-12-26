@@ -161,7 +161,23 @@ dotnet run/SecretMask.dll --discover --preview
 | ASP.NET Core on Windows | `%APPDATA%\Microsoft\UserSecrets\<UserSecretsId>\secrets.json` |
 | [Aspire 17](https://github.com/microsoft/aspire/blob/v17.0.2/src/Shared/UserSecrets/AspireSecretsPathHelper.cs) | `~/.aspire/secrets/<AppHostId>/Development.json` under your user profile |
 
-SecretMask skips appsettings files. It collects nonblank strings and numbers from nested JSON, including arrays, plus common password, key and token fields inside connection strings. It ignores nulls and booleans. Matching is case-sensitive. Short values such as `1` can cause unrelated requests to be blocked. Use `--file` to narrow the scope. The files are reread before each supported request. Old values stay in memory until shutdown to protect replayed chat history. If a tracked file disappears or cannot be parsed, requests stop. Restart after deliberately removing a store. Linked discovery folders and linked source files are unsupported.
+SecretMask skips appsettings files. It collects nonblank strings and numbers from nested JSON, including arrays, plus common password, key and token fields inside connection strings. It ignores nulls and booleans. Matching is case-sensitive. Short values such as `1` can cause unrelated requests to be blocked. Use `--file` to narrow the scope.
+
+### Editing secrets while the gateway runs
+
+Save changes to `secrets.json` or `Development.json` as usual. SecretMask rereads the stores on each supported request and health check. A successful refresh protects new values and keeps previously loaded values in memory until shutdown for replayed chat history. Changes made and undone between reads can go unseen. If a save leaves invalid JSON, forwarding stops with HTTP 503 and resumes on the next valid refresh.
+
+Live Dev Containers keep forwarding by default when an automatically discovered file disappears. If you delete `secrets.json` and later recreate it with a new password, the gateway masks both passwords after the next successful scan. A restart clears the in-memory history. After a restart, a deleted file's values are protected only if they can be loaded again.
+
+The standalone gateway requires previously discovered paths by default. To allow removal, use `--allow-removed-secret-files` with live `--chatgpt --discover`. Add `--allow-empty-secrets` if you also want to continue when no values remain on disk. Explicit `--file` paths always remain required and cannot be combined with these flags. Read errors, linked sources and malformed JSON still stop forwarding.
+
+When paths are required, [Aspire isolation](https://github.com/microsoft/aspire/blob/v17.0.1/src/Shared/UserSecrets/IsolatedUserSecretsHelper.cs) still gets a narrow exception. A GUID-named .NET store can disappear if its full JSON text matched another discovered .NET store when first seen, the copy stayed unchanged, and a matching peer path is still present and readable. The original can rotate. Two independent stores with identical contents can look like copies.
+
+### Starting without secrets
+
+The standalone gateway requires at least one usable value by default. With live `--chatgpt --discover`, add `--allow-empty-secrets` to forward after a successful scan that finds no values. The [Dev Container Feature](features/README.md#use-live-mode) enables this in live mode by default. Preview stays offline.
+
+**An empty first scan means no stored secrets can be masked yet.** SecretMask cannot distinguish a new project from a missing mount at startup. If your stores should already exist, verify them before sending sensitive text or require a nonempty scan. The health response includes `"empty_stores":true` while the current scan has no usable values. Previously loaded values remain protected even if you clear every key from a file.
 
 ### Optional smart matching for public settings
 

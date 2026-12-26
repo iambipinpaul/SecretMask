@@ -15,7 +15,7 @@ namespace SecretMask;
 [JsonSerializable(typeof(PreviewEvent))]
 internal partial class GatewayJson : JsonSerializerContext;
 
-internal sealed record GatewayHealth(string Service, bool Preview, bool? Ready = null);
+internal sealed record GatewayHealth(string Service, bool Preview, bool? Ready = null, bool? EmptyStores = null);
 internal sealed record PreviewDecision(bool Preview, bool Forwarded, int Matches, string Decision);
 internal sealed record ErrorResponse(GatewayError Error);
 internal sealed record GatewayError(string Type, string Message);

@@ -72,9 +72,13 @@ internal static class ChatGptChecks
             "generated config uses Codex sign-in and a separate helper without embedding a key");
         var settings = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file]) with { Port = 0 };
         var live = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets"]) with { Port = 0 };
+        var empty = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets",
+            "--allow-empty-secrets"]) with { Port = 0 };
+        var removable = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets",
+            "--allow-empty-secrets", "--allow-removed-secret-files", "--smart-keys", "Display:Mode"]) with { Port = 0 };
         var smart = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file,
             "--smart-keys", "Display:Mode"]) with { Port = 0 };
-        foreach (var scenario in new[] { settings with { Preview = true }, settings, live, smart })
+        foreach (var scenario in new[] { settings with { Preview = true }, settings, removable, empty, live, smart })
         {
             var transport = new ChatTransport();
             using var upstream = new HttpClient(transport);
@@ -113,6 +117,58 @@ internal static class ChatGptChecks
                 var code = (int)reply.StatusCode;
                 check((status.HasValue ? code == status : code is >= 400 and < 500) && before == transport.Calls &&
                     !text.Contains(Secret) && !text.Contains(key), "ChatGPT rejects " + name + " locally");
+            }
+
+            if (scenario.AllowRemovedSecretFiles)
+            {
+                var project = Directory.CreateDirectory(Path.Combine(home, ".microsoft", "usersecrets", "removable"));
+                var host = Directory.CreateDirectory(Path.Combine(home, ".aspire", "secrets", "removable"));
+                var userFile = Path.Combine(project.FullName, "secrets.json");
+                var hostFile = Path.Combine(host.FullName, "Development.json");
+                async Task Masked(string name, string input, string expectedText, string route = Responses)
+                {
+                    int calls = transport.Calls;
+                    using var result = await Call(route, JsonSerializer.Serialize(new { input }));
+                    check(result.IsSuccessStatusCode && transport.Calls == calls + 1 &&
+                        transport.Body == JsonSerializer.Serialize(new { input = expectedText }), name);
+                }
+
+                File.WriteAllText(userFile, """{"Db":"Server=test;Password=fixture-old","Password":"auto"}""");
+                File.WriteAllText(hostFile, """{"Token":"fixture-host","Display:Mode":"auto"}""");
+                const string history = "fixture-old fixture-host automatic";
+                const string protectedText = "[SECRET] [SECRET] [SECRET]matic";
+                await Masked("live discovery masks extracted credentials and strict collisions", history, protectedText);
+                File.Delete(userFile);
+                await Masked("deleting one file preserves strict protection over a remaining smart key", history, protectedText);
+                File.WriteAllText(hostFile, """{"Token":"fixture-rotated"}""");
+                await Masked("remaining stores refresh while a file is absent", history + " fixture-rotated",
+                    protectedText + " [SECRET]", Responses + "/compact");
+
+                host.Delete(recursive: true);
+                await Masked("deleting the last store retains all observed secrets", history + " fixture-rotated",
+                    protectedText + " [SECRET]");
+                check(await local.GetStringAsync("/health") == """{"service":"SecretMask","preview":false,"empty_stores":true}""",
+                    "last removal reports no active sources even with retained values");
+                using (var afterRemoval = await Call(Models, null))
+                    check(afterRemoval.IsSuccessStatusCode && transport.Target == Origin + Models[3..], "model discovery after last removal");
+                File.WriteAllText(userFile, "{");
+                await Deny("invalid replacement despite retained masks", status: 503);
+                using (var oversized = File.OpenWrite(userFile)) oversized.SetLength(4 * 1024 * 1024 + 1);
+                await Deny("oversized replacement despite retained masks", status: 503);
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.Delete(userFile);
+                    File.CreateSymbolicLink(userFile, file);
+                    await Deny("linked replacement despite retained masks", status: 503);
+                    File.Delete(userFile);
+                }
+                File.WriteAllText(userFile, """{"Token":"fixture-next"}""");
+                await Masked("recreated file adds secrets to the retained history on the next request",
+                    history + " fixture-rotated fixture-next", protectedText + " [SECRET] [SECRET]");
+                project.Delete(recursive: true);
+                await Masked("second deletion still protects the replacement", "fixture-next", "[SECRET]");
+                await app.StopAsync();
+                continue;
             }
 
             if (scenario.SmartKeys != null)
@@ -162,6 +218,65 @@ internal static class ChatGptChecks
                 continue;
             }
 
+            if (scenario.AllowEmptySecrets)
+            {
+                const string emptyHealth = """{"service":"SecretMask","preview":false,"empty_stores":true}""";
+                check(await local.GetStringAsync("/health") == emptyHealth && transport.Calls == 0,
+                    "clean empty scan reports live forwarding without active values");
+                using (var plain = await Call(Responses, """{"input":"hello"}"""))
+                    check(plain.IsSuccessStatusCode && transport.Calls == 1 && transport.Body == """{"input":"hello"}""",
+                        "fresh live container can chat before provisioning");
+                using (var catalog = await Call(Models, null))
+                    check(catalog.IsSuccessStatusCode && transport.Calls == 2 && transport.Target == Origin + Models[3..],
+                        "model discovery works before provisioning");
+                await Deny("missing key with no secrets", edit: r => r.Headers.Remove("X-SecretMask-Key"), status: 401);
+                await Deny("file input with no secrets", body: """{"input":[{"type":"input_file","file_data":"fake"}]}""", status: 422);
+
+                var invalidRoot = Directory.CreateDirectory(Path.Combine(home, "invalid-profile", "Microsoft"));
+                File.WriteAllText(Path.Combine(invalidRoot.FullName, "UserSecrets"), "not a directory");
+                Environment.SetEnvironmentVariable("APPDATA", invalidRoot.Parent!.FullName);
+                try { await Deny("invalid discovery root with empty forwarding enabled", status: 503); }
+                finally { Environment.SetEnvironmentVariable("APPDATA", null); }
+
+                var folder = Directory.CreateDirectory(Path.Combine(home, ".microsoft", "usersecrets", "fresh"));
+                var first = Path.Combine(folder.FullName, "secrets.json");
+                Directory.CreateDirectory(first);
+                await Deny("directory in place of the first secret file", status: 503);
+                Directory.Delete(first);
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.CreateSymbolicLink(first, file);
+                    await Deny("linked secret file with empty forwarding enabled", status: 503);
+                    File.Delete(first);
+                }
+                File.WriteAllText(first, "{}");
+                check(await local.GetStringAsync("/health") == emptyHealth, "an empty JSON object is a clean empty store");
+                File.WriteAllText(first, "{");
+                await Deny("invalid first save with empty discovery enabled", status: 503);
+                using (var invalid = await local.GetAsync("/health"))
+                    check(invalid.StatusCode == HttpStatusCode.ServiceUnavailable && transport.Calls == 2,
+                        "a parse failure never advertises empty readiness");
+                File.WriteAllText(first, """{"Password":"test-only-pear"}""");
+                using (var masked = await Call(Responses, """{"input":"test-only-pear"}"""))
+                    check(masked.IsSuccessStatusCode && transport.Calls == 3 && transport.Body == """{"input":"[SECRET]"}""",
+                        "first manual secret is protected on the next request without health polling");
+                check(await local.GetStringAsync("/health") == """{"service":"SecretMask","preview":false}""",
+                    "warning clears after the first usable secret");
+                File.WriteAllText(first, "{}");
+                using (var retained = await Call(Responses, """{"input":"test-only-pear"}"""))
+                    check(retained.IsSuccessStatusCode && transport.Calls == 4 && transport.Body == """{"input":"[SECRET]"}""" &&
+                        await local.GetStringAsync("/health") == emptyHealth, "clearing all keys preserves history and reports empty stores");
+                File.Delete(first);
+                await Deny("missing required store even with empty forwarding enabled", status: 503);
+                File.WriteAllText(first, """{"Token":"fictional-next"}""");
+                using (var restored = await Call(Responses, """{"input":"test-only-pear fictional-next"}"""))
+                    check(restored.IsSuccessStatusCode && transport.Calls == 5 && transport.Body == """{"input":"[SECRET] [SECRET]"}""",
+                        "restoring a missing store protects both generations");
+                folder.Delete(recursive: true);
+                await app.StopAsync();
+                continue;
+            }
+
             if (scenario.WaitForSecrets)
             {
                 await Deny("empty live store", status: 503);
@@ -177,6 +292,37 @@ internal static class ChatGptChecks
                     transport.Body.Contains("[SECRET] and [SECRET]") && !transport.Body.Contains("demo-") &&
                     transport.Auth == "Bearer synthetic-chatgpt" && transport.AccountId == Account &&
                     !transport.Headers.Contains(key), "live discovery masks both stores and streams a ChatGPT reply via the mock backend");
+
+                // Aspire --isolated copies User Secrets to a fresh GUID, then removes the folder on stop.
+                var original = Path.Combine(dotnet.FullName, "secrets.json");
+                var isolated = Directory.CreateDirectory(Path.Combine(dotnet.Parent!.FullName, Guid.NewGuid().ToString()));
+                var copy = Path.Combine(isolated.FullName, "secrets.json");
+                File.Copy(original, copy);
+                using (var healthReply = await local.GetAsync("/health"))
+                    check(healthReply.IsSuccessStatusCode && transport.Calls == 1, "health discovers the isolated copy locally");
+
+                File.WriteAllText(original, "{");
+                await Deny("incomplete manual save while a copy exists", status: 503);
+                File.WriteAllText(original + ".tmp", """{"Token":"demo-dotnet-7654"}""");
+                File.Move(original + ".tmp", original, overwrite: true);
+                File.WriteAllText(source, """{"Parameters":{"Other":"demo-aspire-1234"}}""");
+                const string rotationHistory = """{"input":"demo-dotnet-4321 demo-dotnet-7654 demo-aspire-8765 demo-aspire-1234"}""";
+                const string redacted = """{"input":"[SECRET] [SECRET] [SECRET] [SECRET]"}""";
+                using (var repaired = await Call(Responses, rotationHistory))
+                    check(repaired.IsSuccessStatusCode && transport.Calls == 2 && transport.Body == redacted,
+                        "manual .NET and Aspire edits mask old and new values on the next request");
+                isolated.Delete(recursive: true);
+                using (var afterStop = await Call(Responses, rotationHistory))
+                    check(afterStop.IsSuccessStatusCode && transport.Calls == 3 && transport.Body == redacted,
+                        "stopping isolated Aspire after rotation preserves history and live forwarding");
+                using (var ready = await local.GetAsync("/health"))
+                    check(ready.IsSuccessStatusCode && transport.Calls == 3, "health remains ready after isolated cleanup");
+                File.WriteAllText(original, """{"Token":"demo-dotnet-9988"}""");
+                using (var edited = await Call(Responses + "/compact", """{"input":"demo-dotnet-4321 demo-dotnet-7654 demo-dotnet-9988"}"""))
+                    check(edited.IsSuccessStatusCode && transport.Calls == 4 &&
+                        transport.Body == """{"input":"[SECRET] [SECRET] [SECRET]"}""",
+                        "compaction sees subsequent manual rotations without a restart");
+
                 // One short value collides with a version, another with the account UUID.
                 // The same strings are still sensitive when they occur in actual content.
                 File.WriteAllText(source, """

@@ -1,6 +1,6 @@
 {
   "id": "secretmask",
-  "version": "0.1.9",
+  "version": "0.1.10",
   "name": "SecretMask for Codex",
   "description": "Start a loopback HTTPS gateway for Codex. Offline preview is the default.",
   "options": {
@@ -8,7 +8,17 @@
       "type": "string",
       "enum": ["preview", "live"],
       "default": "preview",
-      "description": "Preview uses fictional values offline. Live discovers this container user's .NET and Aspire secrets and forwards masked requests with ChatGPT sign-in."
+      "description": "Preview uses fictional values offline. Live forwards with ChatGPT sign-in and masks values found in the container user's .NET and Aspire stores."
+    },
+    "allowEmptySecrets": {
+      "type": "boolean",
+      "default": true,
+      "description": "In live mode, forward after a successful scan with no stored values. Set false to require at least one current value, including after file removal."
+    },
+    "allowRemovedSecretFiles": {
+      "type": "boolean",
+      "default": true,
+      "description": "In live mode, keep forwarding after discovered files disappear. Loaded values stay masked until shutdown. Set false to require previously discovered stores except recognized temporary copies."
     },
     "nativeAot": {
       "type": "boolean",

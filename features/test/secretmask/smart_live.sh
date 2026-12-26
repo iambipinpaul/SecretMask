@@ -15,6 +15,8 @@ assert len(processes) == 1
 args = processes[0]
 assert args[args.index(b"--smart-keys") + 1] == b"Display:Mode"
 assert b"--discover" in args and b"--wait-for-secrets" in args
+assert b"--allow-empty-secrets" in args
+assert b"--allow-removed-secret-files" in args
 assert b"--file" not in args and b"--preview" not in args
 print("PASS  live gateway uses the selected keys and no preview fixture")
 PY

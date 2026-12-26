@@ -60,6 +60,17 @@ try
     ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--wait-for-secrets", "--preview"]),
         "preview cannot opt into live startup");
     ExpectFailure(() => SecretSources.Load([], false), "refuse empty index");
+    ExpectFailure(() => Settings.Parse(["--discover", "--allow-empty-secrets"]), "API-key mode requires secrets");
+    ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--preview", "--allow-empty-secrets"]),
+        "preview rejects empty live forwarding");
+    ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--file", dotnet, "--allow-empty-secrets"]),
+        "empty discovery cannot waive an explicit file");
+    ExpectFailure(() => Settings.Parse(["--discover", "--allow-removed-secret-files"]),
+        "API-key mode rejects optional removal");
+    ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--preview", "--allow-removed-secret-files"]),
+        "preview rejects optional removal");
+    ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--file", dotnet, "--allow-removed-secret-files"]),
+        "optional removal cannot waive an explicit file");
     Environment.SetEnvironmentVariable("APPDATA", home);
     var win = Path.Combine(home, "Microsoft", "UserSecrets", "three", "secrets.json");
     Put(win, """{"Local":"win-fixture"}""");
@@ -186,6 +197,7 @@ try
     await Mode(settings with { Block = true }, responses, 403, "detected", 0, "strict block mode");
     await Mode(settings with { MaskAnthropic = true }, "/v1/messages/count_tokens", 200, "[SECRET]", 1, "optional Anthropic masking");
     File.Delete(dotnet); // Start the dev container check with empty synthetic stores.
+    StoreDiscoveryChecks.Run(home, Check);
     CodexToolChecks.Run(Check);
     ProtocolPolicyChecks.Run(Check);
     SmartMatchingChecks.Run(home, Check);

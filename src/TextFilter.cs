@@ -10,22 +10,25 @@ namespace SecretMask;
 internal sealed class SecretIndex(Settings settings)
 {
     readonly Lock gate = new();
-    readonly HashSet<string> paths = new(StringComparer.Ordinal);
+    // Only strict discovery pins paths. Both policies reread the current stores
+    // and use the same retained index, even after the last file disappears.
+    readonly StoreDiscovery? trackedStores = settings.Discover && !settings.AllowRemovedSecretFiles ? new() : null;
     readonly HashSet<string> strict = new(StringComparer.Ordinal);
     readonly HashSet<string> smart = new(StringComparer.Ordinal);
     TextFilter? current;
 
-    public TextFilter Refresh()
+    public TextFilter Refresh() => Refresh(out _);
+
+    public TextFilter Refresh(out bool empty)
     {
         lock (gate)
         {
-            if (settings.Discover)
-            {
-                var found = SecretSources.DiscoverFiles().ToHashSet(StringComparer.Ordinal);
-                if (!paths.IsSubsetOf(found)) throw new InvalidDataException("A store disappeared.");
-                paths.UnionWith(found);
-            }
-            var read = SecretSources.Load([.. settings.Files, .. paths], false, settings.Block ? null : settings.SmartKeys);
+            var keys = settings.Block ? null : settings.SmartKeys;
+            var read = trackedStores is null
+                ? SecretSources.Load(settings.Files, settings.Discover, keys, allowEmpty: settings.AllowEmptySecrets)
+                : trackedStores.Load(settings.Files, keys, settings.AllowEmptySecrets);
+            // Report the current scan separately from retained history.
+            empty = read.Strict.Count == 0 && read.Smart.Count == 0;
             if (current is null || !strict.IsSupersetOf(read.Strict) || !smart.IsSupersetOf(read.Smart))
             {
                 // A previous smart term may become a credential, even when the

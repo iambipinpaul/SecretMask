@@ -181,6 +181,20 @@ def check(binary, root):
             aspire.write_text(json.dumps({"Parameters": {"Other": "new-fixture-key"}}))
             assert post(OTHER + " new-fixture-key")[1]["matches"] == 2
             print("PASS  large request, match cap, invalid requests, store recovery and rotation")
+            isolated = dotnet.parent.parent / "a89f4d3b-a7e4-4a47-8f70-0977b273510f" / "secrets.json"
+            isolated.parent.mkdir()
+            isolated.write_bytes(dotnet.read_bytes())
+            assert post(CANARY)[1]["matches"] == 1
+            edited = dotnet.with_suffix(".tmp")
+            edited.write_text(json.dumps({"Token": "rotated-fixture-key", "Mode": "auto"}))
+            edited.replace(dotnet)
+            history = CANARY + " rotated-fixture-key " + OTHER + " new-fixture-key"
+            assert post(history)[1]["matches"] == 4
+            isolated.unlink()
+            isolated.parent.rmdir()
+            status, data = post(history, "/v1/responses/compact")
+            assert status == 200 and data["matches"] == 4 and not data["forwarded"]
+            print("PASS  manual rotation and isolated Aspire cleanup during a session")
             assert post("automatic automation token: auto " + CANARY)[1]["matches"] == 2
             assert post("automatic")[1]["decision"] == "allow"
             aspire.write_text(json.dumps({"Parameters": {"Password": "matic"}}))

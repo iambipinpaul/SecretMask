@@ -32,7 +32,9 @@ internal sealed partial class Proxy
         index = new(settings);
         // Fresh dev containers need to finish SSH startup before the user can
         // provision secrets. Every request must still pass Refresh() below.
-        var initial = settings.WaitForSecrets ? Refresh() : index.Refresh();
+        var initial = settings.WaitForSecrets ? Refresh(out var empty) : index.Refresh(out empty);
+        if (empty)
+            Console.Error.WriteLine("No secret values found. Live forwarding is enabled with an empty store.");
         if (initial?.HasShortValues == true)
             Console.Error.WriteLine("Short values found. Common text can match and block requests. Try --preview with --file.");
     }
@@ -92,7 +94,7 @@ internal sealed partial class Proxy
         bool health = chatGpt && req.Method == "GET" && path == "/health" && query.Length == 0;
         if (health)
         {
-            if (Refresh() is null)
+            if (Refresh(out var empty) is null)
             {
                 if (!settings.WaitForSecrets) { await Unavailable(ctx); return; }
                 ctx.Response.StatusCode = 503;
@@ -100,7 +102,7 @@ internal sealed partial class Proxy
                     GatewayJson.Default.GatewayHealth, cancellationToken: cancel);
                 return;
             }
-            await ctx.Response.WriteAsJsonAsync(new GatewayHealth("SecretMask", settings.Preview),
+            await ctx.Response.WriteAsJsonAsync(new GatewayHealth("SecretMask", settings.Preview, EmptyStores: empty ? true : null),
                 GatewayJson.Default.GatewayHealth, cancellationToken: cancel);
             return;
         }
@@ -149,7 +151,7 @@ internal sealed partial class Proxy
         using var input = new MemoryStream();
         if (post) await req.Body.CopyToAsync(input, cancel);
         // Read the latest snapshot after the upload, including any in-flight rotations.
-        var filter = Refresh();
+        var filter = Refresh(out _);
         if (filter is null) { await Unavailable(ctx); return; }
         if (query.Length > 0 && filter.Contains(query))
         {
@@ -187,10 +189,10 @@ internal sealed partial class Proxy
         await Relay(ctx, message);
     }
 
-    TextFilter? Refresh()
+    TextFilter? Refresh(out bool empty)
     {
-        try { return index.Refresh(); }
-        catch { return null; }
+        try { return index.Refresh(out empty); }
+        catch { empty = false; return null; }
     }
 
     static Task Unavailable(HttpContext ctx) =>

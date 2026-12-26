@@ -7,7 +7,8 @@ ref="ghcr.io/$FEATURE_NAMESPACE/secretmask:$version"
 # The runner and the container's non-root user have different UIDs. Keep the
 # parent private and mount only a traversable directory with the synthetic test.
 root=$(mktemp -d)
-for scenario in preview resolute_preview resolute_live aot_resolute_preview aot_resolute_live smart_preview aot_smart_preview smart_live; do
+for scenario in preview resolute_preview resolute_live wait_for_secrets require_secret_files \
+    aot_resolute_preview aot_resolute_live aot_strict_live smart_preview aot_smart_preview smart_live; do
     workspace="$root/$scenario"
     install -d -m 0755 "$workspace" "$workspace/.devcontainer"
     install -m 0644 test/secretmask/*.sh test/secretmask/preview.py "$workspace/"
