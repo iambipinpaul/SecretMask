@@ -50,6 +50,8 @@ sealed class OfflineProvider : HttpMessageHandler
         var root = doc.RootElement;
         var input = root.GetProperty("input").EnumerateArray().ToArray();
         var scenario = File.ReadAllLines("case");
+        if (scenario[0] == "threads")
+            return await ThreadResponse(input, body, scenario[1], token);
         int turn = int.Parse(scenario[0]);
         string mode = scenario[1];
         string marker = "MODE_OK_" + (char)('A' + turn / 26) + (char)('A' + turn % 26);
@@ -105,6 +107,54 @@ sealed class OfflineProvider : HttpMessageHandler
             item = new { type = "message", id = "msg_" + turn.ToString("x50"), role = "assistant", status = "completed",
                 content = new[] { new { type = "output_text", text = answer, annotations = Array.Empty<object>() } } };
         }
+        return Events(item);
+    }
+
+    // A real Codex app-server assigns the child ID and builds the agent_message.
+    // Hold the parent's last reply until the child actually reaches this handler.
+    readonly TaskCompletionSource child = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    async Task<HttpResponseMessage> ThreadResponse(JsonElement[] input, string body, string step, CancellationToken ct)
+    {
+        string envelope = new string('x', 128) + "180" + new string('z', 121);
+        if (body.Contains("test-canary-79031")) return new(HttpStatusCode.BadRequest);
+        if (input.Any(i => i.TryGetProperty("type", out var kind) && kind.ValueEquals("agent_message") &&
+            i.GetProperty("content").EnumerateArray().Any(p => p.TryGetProperty("encrypted_content", out var value) &&
+            value.ValueEquals(envelope))))
+        {
+            var message = input.Single(i => i.GetProperty("type").ValueEquals("agent_message"));
+            if (!message.GetProperty("author").ValueEquals("/root") ||
+                !message.GetProperty("recipient").ValueEquals("/root/review") ||
+                !message.GetProperty("content")[0].GetProperty("text").GetString()!
+                    .Contains("Task name: /root/review\nSender: /root\n"))
+                return new(HttpStatusCode.BadRequest);
+            File.AppendAllText("observed", "child-received\n");
+            child.TrySetResult();
+        }
+        else
+        {
+            if (!body.Contains("[SECRET]")) return new(HttpStatusCode.BadRequest);
+            if (step == "spawn" && input[^1].TryGetProperty("output", out var result))
+            {
+                var call = input.Single(i => i.GetProperty("type").ValueEquals("function_call"));
+                using var replay = JsonDocument.Parse(call.GetProperty("arguments").GetString()!);
+                if (!replay.RootElement.GetProperty("message").ValueEquals(envelope))
+                    return new(HttpStatusCode.BadRequest);
+                if (!result.ValueEquals("""{"task_name":"/root/review"}""")) return new(HttpStatusCode.BadRequest);
+                await child.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            }
+            else if (step == "spawn")
+                return Events(new { type = "function_call", id = "fc_" + new string('e', 50),
+                    name = "spawn_agent", @namespace = "collaboration", call_id = "call_" + Guid.NewGuid().ToString("N"),
+                    arguments = JsonSerializer.Serialize(new { task_name = "review", message = envelope, fork_turns = "none" }),
+                    status = "completed" });
+            File.AppendAllText("observed", step + "\n");
+        }
+        return Events(new { type = "message", id = "msg_" + Guid.NewGuid().ToString("N"), role = "assistant",
+            status = "completed", content = new[] { new { type = "output_text", text = "fixture complete", annotations = Array.Empty<object>() } } });
+    }
+
+    static HttpResponseMessage Events(object item)
+    {
         var id = "resp_" + Guid.NewGuid().ToString("N");
         object[] events = [
             new { type = "response.created", sequence_number = 0, response = new { id, @object = "response", status = "in_progress", output = Array.Empty<object>() } },

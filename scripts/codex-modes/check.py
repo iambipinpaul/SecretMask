@@ -45,6 +45,35 @@ def exercise(proc, home):
     efforts = {m["model"]: [e["reasoningEffort"] for e in m["supportedReasoningEfforts"]] for m in catalog}
     assert all(efforts.values()), "A model has no declared effort choices"
     print("model count", len(models))
+    def chat(thread, step):
+        Path("case").write_text(f"threads\n{step}")
+        Path("observed").write_text("")
+        turn = call("turn/start", threadId=thread,
+                    input=[{"type": "text", "text": "Fixture test-canary-79031"}])
+        while True:
+            msg = receive()
+            assert "id" not in msg, msg.get("method")
+            if msg.get("method") == "turn/completed" and msg["params"]["turn"]["id"] == turn["turn"]["id"]:
+                assert msg["params"]["turn"]["status"] == "completed", step
+                break
+        expected = ["child-received", "spawn"] if step == "spawn" else [step]
+        assert Path("observed").read_text().splitlines() == expected, step
+
+    first = call("thread/start", model=models[0], cwd=str(home / "work"))["thread"]["id"]
+    chat(first, "new")
+    chat(first, "continue")
+    fork = call("thread/fork", threadId=first)["thread"]["id"]
+    assert fork != first
+    chat(fork, "fork")
+    resumed = call("thread/resume", threadId=first)["thread"]["id"]
+    assert resumed == first
+    chat(resumed, "resume")
+    fresh = call("thread/start", model=models[0], cwd=str(home / "work"))["thread"]["id"]
+    assert fresh not in (first, fork)
+    write_fixture("root")
+    chat(fresh, "spawn")
+    print("PASS fresh chats, continuation, fork, resume and Codex-spawned reviewer")
+
     start = call("thread/start", ephemeral=True, model=models[0], cwd=str(home / "work"),
                  sandbox="workspace-write", approvalPolicy="on-request", approvalsReviewer="user")
     thread_id = start["thread"]["id"]

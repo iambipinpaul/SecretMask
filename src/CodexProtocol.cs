@@ -165,6 +165,11 @@ internal static class CodexProtocol
         if (kind == "reasoning" && (!item.TryGetProperty("summary", out var summary) ||
             summary.ValueKind != JsonValueKind.Array)) return false;
 
+        return IsOpaqueValue(value);
+    }
+
+    internal static bool IsOpaqueValue(string value)
+    {
         var text = value.AsSpan().TrimEnd('=');
         int padding = value.Length - text.Length;
         if (text.Length < 128 || padding > 2 || text.Length % 4 == 1 ||

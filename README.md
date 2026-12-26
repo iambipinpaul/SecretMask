@@ -109,6 +109,18 @@ Codex needs to replay [reasoning](https://developers.openai.com/api/docs/guides/
 
 By default, prompts, summaries and tool output mask short values, even inside ordinary words and branch names. When function arguments or tool results contain a JSON string with escapes, the gateway checks one additional JSON layer. Duplicate fields in Codex requests, sensitive tool names, unsafe numeric substitutions or changes to a proposed local shell action stop forwarding. API-key mode retains its original checks.
 
+### Codex subagents
+
+A stored PIN can appear by chance inside the encoded message Codex sends to a reviewer. Replacing those digits would damage the handoff. In live ChatGPT masking mode, SecretMask checks the exact message against a fingerprint of a completed collaboration call it saw in the provider's response stream. The gateway passes the stream through unchanged.
+
+The exception covers only previously known overlaps of one to four characters in the encrypted part of a matching `agent_message` and its verified replay in the original collaboration call. It requires the same account, session, parent, sender and recipient. The first matching delivery binds the child thread. Retries and direct follow-ups stay scoped to that child. Readable text and tool output still go through normal masking. A match of five or more characters always blocks this handoff. If you add a secret that also matches the handoff, the old fingerprint cannot authorize the new match.
+
+Codex also replays earlier calls when it launches another reviewer. To keep those tasks readable, SecretMask compares the call ID, method, thread and fingerprint of the full argument string with the original provider event. Changed arguments, escaped strings and matches outside the encrypted message or fixed routing prefix go through ordinary argument masking.
+
+A short value may also overlap the fixed `/root` prefix in Codex addresses. The gateway preserves this prefix for a verified address, its exact generated routing label, and the corresponding spawn result tied to the original call ID. Secret matches in dynamic task names and message bodies still get scanned. A path copied into a prompt or general tool output receives no exception.
+
+The gateway holds up to 1,024 handoff records in memory for two hours each. Records contain routing information, timestamps, overlap counts and fingerprints. The gateway does not save the handoff text. Thread headers help scope the check but do not authenticate the local caller. Only a completed upstream event can register a handoff. A restart, expiry, missing routing information or unsupported stream can leave a matching handoff unverifiable. If that happens, start a fresh reviewer. Replaying an old chat cannot establish trust. Preview and block modes do not use this exception.
+
 ### Numbers in Codex history
 
 Codex sends earlier tool calls again when you continue a chat or compact its history. Suppose a stored PIN is `180` and a past `wait` call contains `{"cell_id":"job","yield_time_ms":18000}`. SecretMask sends `{"cell_id":"job"}` for that call. It leaves the local transcript alone. Each omitted value counts as a match, so block mode still stops the request.
