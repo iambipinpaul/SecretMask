@@ -121,14 +121,23 @@ sealed class OfflineProvider : HttpMessageHandler
             i.GetProperty("content").EnumerateArray().Any(p => p.TryGetProperty("encrypted_content", out var value) &&
             value.ValueEquals(envelope))))
         {
+            var message = input.Single(i => i.GetProperty("type").ValueEquals("agent_message"));
+            if (!message.GetProperty("author").ValueEquals("/root") ||
+                !message.GetProperty("recipient").ValueEquals("/root/review") ||
+                !message.GetProperty("content")[0].GetProperty("text").GetString()!
+                    .Contains("Task name: /root/review\nSender: /root\n"))
+                return new(HttpStatusCode.BadRequest);
             File.AppendAllText("observed", "child-received\n");
             child.TrySetResult();
         }
         else
         {
             if (!body.Contains("[SECRET]")) return new(HttpStatusCode.BadRequest);
-            if (step == "spawn" && input[^1].TryGetProperty("output", out _))
+            if (step == "spawn" && input[^1].TryGetProperty("output", out var result))
+            {
+                if (!result.ValueEquals("""{"task_name":"/root/review"}""")) return new(HttpStatusCode.BadRequest);
                 await child.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
+            }
             else if (step == "spawn")
                 return Events(new { type = "function_call", id = "fc_" + new string('e', 50),
                     name = "spawn_agent", @namespace = "collaboration", call_id = "call_" + Guid.NewGuid().ToString("N"),

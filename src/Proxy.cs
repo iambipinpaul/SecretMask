@@ -169,7 +169,7 @@ internal sealed partial class Proxy
         bool strictBlock = settings.Block || (anthropic && !settings.MaskAnthropic);
         var route = chatGpt && !settings.Preview && !strictBlock ? AgentHandoffs.Route.Read(req.Headers) : null;
         var result = filter.Filter(input.ToArray(), codex: chatGpt, allowSmart: !strictBlock,
-            verify: route?.Parent != null ? item => handoffs.VerifiedPart(route, filter, item) : null);
+            verify: route != null ? item => handoffs.Verify(route, filter, item) : null);
         bool block = result.Matches > 0 && strictBlock;
         if (settings.Preview)
         {

@@ -70,6 +70,7 @@ def exercise(proc, home):
     chat(resumed, "resume")
     fresh = call("thread/start", model=models[0], cwd=str(home / "work"))["thread"]["id"]
     assert fresh not in (first, fork)
+    write_fixture("root")
     chat(fresh, "spawn")
     print("PASS fresh chats, continuation, fork, resume and Codex-spawned reviewer")
 

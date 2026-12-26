@@ -12,8 +12,8 @@ internal sealed class AgentHandoffs(TimeProvider clock)
     static readonly TimeSpan Lifetime = TimeSpan.FromHours(2);
     readonly Lock gate = new();
     readonly Dictionary<Key, Receipt> receipts = new();
-    readonly record struct Key(string Account, Guid Session, Guid Sender, string Target, string Digest);
-    sealed record Receipt(long Created, string Author, Guid? Receiver, int Matches);
+    readonly record struct Key(string Account, Guid Session, Guid Parent, string ChildPath, string Digest, bool Reply = false);
+    sealed record Receipt(long Created, string ParentPath, Guid? ChildThread, int Matches, string? SpawnCall);
 
     internal sealed record Route(string Account, Guid Session, Guid Thread, Guid? Parent)
     {
@@ -45,8 +45,8 @@ internal sealed class AgentHandoffs(TimeProvider clock)
     {
         if (route.Parent == null) return "/root";
         foreach (var (key, receipt) in receipts)
-            if (key.Account == route.Account && key.Session == route.Session && key.Sender == route.Parent &&
-                receipt.Receiver == route.Thread && Current(receipt)) return key.Target;
+            if (key.Account == route.Account && key.Session == route.Session && key.Parent == route.Parent &&
+                receipt.ChildThread == route.Thread && Current(receipt)) return key.ChildPath;
         return null;
     }
 
@@ -76,56 +76,124 @@ internal sealed class AgentHandoffs(TimeProvider clock)
             {
                 string? author = SenderPath(route);
                 if (author == null || author.Length > 512) return;
+                // Index both directions by the original parent-child relationship.
+                // Only an observed child may issue a reply to its direct parent.
+                if (Field(item, "name") == "send_message" && route.Parent is { } parent &&
+                    (target == author[..author.LastIndexOf('/')] || target == ".."))
+                {
+                    Save(new(route.Account, route.Session, parent, author, digest, Reply: true),
+                        new(clock.GetTimestamp(), author[..author.LastIndexOf('/')], route.Thread, matches, null));
+                    return;
+                }
                 string prefix = author + "/";
                 if (!spawn && target.StartsWith(prefix, StringComparison.Ordinal)) target = target[prefix.Length..];
                 if (!ValidName(target)) return;
                 var key = new Key(route.Account, route.Session, route.Thread, prefix + target, digest);
-                if (receipts.TryGetValue(key, out var prior) && Current(prior)) return;
                 // Follow-ups may only reuse a child already bound by its spawn.
                 Guid? child = null;
                 if (!spawn)
                 {
                     foreach (var (other, receipt) in receipts)
-                        if (other.Sender == route.Thread && other.Account == key.Account && other.Session == key.Session &&
-                            other.Target == key.Target && receipt.Receiver != null && Current(receipt))
+                        if (other.Parent == route.Thread && other.Account == key.Account && other.Session == key.Session &&
+                            other.ChildPath == key.ChildPath && receipt.ChildThread != null && Current(receipt))
                         {
-                            if (child != null && child != receipt.Receiver) return;
-                            child = receipt.Receiver;
+                            if (child != null && child != receipt.ChildThread) return;
+                            child = receipt.ChildThread;
                         }
                     if (child == null) return;
                 }
-                if (receipts.Count >= Capacity)
-                    receipts.Remove(receipts.MinBy(p => p.Value.Created).Key);
-                receipts[key] = new(clock.GetTimestamp(), author, child, matches);
+                Save(key, new(clock.GetTimestamp(), author, child, matches, spawn ? Field(item, "call_id") : null));
             }
         }
         // Invalid JSON and invalid escaped Unicode cannot establish provenance.
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { }
     }
 
-    // Return the exact JSON node. Equal-looking values elsewhere in the same
-    // request, including text and tool results, must still be scanned.
-    internal JsonElement VerifiedPart(Route route, TextFilter filter, JsonElement item)
+    // Called under gate. Repeated SSE events must not reset a binding or its lifetime.
+    void Save(Key key, Receipt receipt)
     {
-        if (route.Parent is not { } parent || Field(item, "type") != "agent_message" ||
+        if (receipts.TryGetValue(key, out var prior) && Current(prior)) return;
+        if (receipts.Count >= Capacity) receipts.Remove(receipts.MinBy(p => p.Value.Created).Key);
+        receipts[key] = receipt;
+    }
+
+    internal readonly record struct Proof(JsonElement Encrypted = default, JsonElement Label = default,
+        int Prefix = 0, bool Addresses = false, bool TaskResult = false);
+
+    // The fixed /root component can itself overlap a short value. Preserve it
+    // only on a route observed from the provider. Never exempt a dynamic task
+    // name, arbitrary output JSON, or the message following the generated label.
+    internal Proof Verify(Route route, TextFilter filter, JsonElement item)
+    {
+        int? rootHits = filter.HandoffMatches("/root");
+        if (Field(item, "type") == "function_call_output")
+        {
+            if (rootHits is not > 0 || Field(item, "call_id") is not { } call ||
+                Field(item, "output") is not { Length: < 640 } result ||
+                !result.StartsWith("{\"task_name\":\"/root/", StringComparison.Ordinal) ||
+                filter.HandoffMatches(result) != rootHits) return default;
+            lock (gate)
+                foreach (var (key, record) in receipts)
+                    if (key.Parent == route.Thread && key.Session == route.Session && key.Account == route.Account &&
+                        record.SpawnCall == call && Current(record) && result == "{\"task_name\":\"" + key.ChildPath + "\"}")
+                        return new(TaskResult: true);
+            return default;
+        }
+
+        if (Field(item, "type") != "agent_message" ||
             !CodexProtocol.IsGeneratedId("agent_message", "id", Field(item, "id") ?? "") ||
             Field(item, "author") is not { } author || Field(item, "recipient") is not { } recipient ||
             !item.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array ||
-            parts.GetArrayLength() != 2 || Field(parts[0], "type") != "input_text" ||
-            Field(parts[0], "text") == null || Field(parts[1], "type") != "encrypted_content" ||
-            Field(parts[1], "encrypted_content") is not { } value || !CodexProtocol.IsOpaqueValue(value) ||
-            filter.HandoffMatches(value) is not { } matches)
-            return default;
-        var key = new Key(route.Account, route.Session, parent, recipient, Digest(value));
-        lock (gate)
+            parts.GetArrayLength() is not (1 or 2) || Field(parts[0], "type") != "input_text" ||
+            Field(parts[0], "text") is not { } text) return default;
+
+        var encrypted = default(JsonElement);
+        if (parts.GetArrayLength() == 2)
         {
-            if (!receipts.TryGetValue(key, out var receipt) || receipt.Author != author ||
-                receipt.Matches != matches || !Current(receipt) ||
-                receipt.Receiver is { } receiver && receiver != route.Thread) return default;
-            // The child ID isn't assigned until Codex runs the call. Bind the
-            // first matching delivery under the lock, then allow retries only there.
-            if (receipt.Receiver == null) receipts[key] = receipt with { Receiver = route.Thread };
-            return parts[1];
+            if (Field(parts[1], "type") != "encrypted_content" ||
+                Field(parts[1], "encrypted_content") is not { Length: <= 262144 } value ||
+                !CodexProtocol.IsOpaqueValue(value) || filter.HandoffMatches(value) is not { } matches)
+                return default;
+            var digest = Digest(value);
+            lock (gate)
+            {
+                var back = new Key(route.Account, route.Session, route.Thread, author, digest, Reply: true);
+                if (receipts.TryGetValue(back, out var reply))
+                {
+                    if (reply.ParentPath != recipient || reply.Matches != matches || !Current(reply) ||
+                        SenderPath(route) != recipient) return default;
+                }
+                else
+                {
+                    if (route.Parent is not { } parent) return default;
+                    var key = new Key(route.Account, route.Session, parent, recipient, digest);
+                    if (!receipts.TryGetValue(key, out var receipt) || receipt.ParentPath != author ||
+                        receipt.Matches != matches || !Current(receipt) ||
+                        receipt.ChildThread is { } receiver && receiver != route.Thread) return default;
+                    // Bind the first matching delivery. Codex assigns the child ID
+                    // only after it receives the original spawn call.
+                    if (receipt.ChildThread == null) receipts[key] = receipt with { ChildThread = route.Thread };
+                }
+            }
+            encrypted = parts[1];
         }
+        else
+        {
+            if (rootHits is not > 0) return default;
+            lock (gate)
+                if (!receipts.Any(p => p.Key.Account == route.Account && p.Key.Session == route.Session &&
+                    p.Key.Parent == route.Thread && p.Value.ChildThread != null && p.Key.ChildPath == author &&
+                    p.Value.ParentPath == recipient && Current(p.Value))) return default;
+        }
+
+        if (rootHits is not > 0 || filter.HandoffMatches(author) != rootHits ||
+            filter.HandoffMatches(recipient) != rootHits) return new(encrypted);
+        foreach (string category in new[] { "NEW_TASK", "MESSAGE", "FOLLOWUP_TASK", "FINAL_ANSWER" })
+        {
+            string prefix = $"Message Type: {category}\nTask name: {recipient}\nSender: {author}\nPayload:\n";
+            if (text.StartsWith(prefix, StringComparison.Ordinal) && filter.HandoffMatches(prefix) == 2 * rootHits)
+                return new(encrypted, parts[0], prefix.Length, Addresses: true);
+        }
+        return new(encrypted, Addresses: true);
     }
 }

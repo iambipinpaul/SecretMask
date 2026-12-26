@@ -115,6 +115,8 @@ A stored PIN can appear by chance inside the encoded message Codex sends to a re
 
 The exception covers only previously known overlaps of one to four characters in the encrypted part of a matching `agent_message`. It requires the same account, session, parent, sender and recipient. The first matching delivery binds the child thread. Retries and direct follow-ups stay scoped to that child. Readable text and tool output still go through normal masking. A match of five or more characters always blocks this handoff. If you add a secret that also matches the handoff, the old fingerprint cannot authorize the new match.
 
+A short value may also overlap the fixed `/root` prefix in Codex addresses. The gateway preserves this prefix for a verified address, its exact generated routing label, and the corresponding spawn result tied to the original call ID. Secret matches in dynamic task names and message bodies still get scanned. A path copied into a prompt or general tool output receives no exception.
+
 The gateway holds up to 1,024 handoff records in memory for two hours each. Records contain routing information, timestamps, overlap counts and fingerprints. The gateway does not save the handoff text. Thread headers help scope the check but do not authenticate the local caller. Only a completed upstream event can register a handoff. A restart, expiry, missing routing information or unsupported stream can leave a matching handoff unverifiable. If that happens, start a fresh reviewer. Replaying an old chat cannot establish trust. Preview and block modes do not use this exception.
 
 ### Numbers in Codex history

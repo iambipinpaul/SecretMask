@@ -121,12 +121,36 @@ internal static class AgentHandoffChecks
             content = new[] { new { type = "input_text", text = "reply " + Password + " 1438" } } } } });
         check(await Send(reply, Parent, null) == 200 && transport.Body.Contains("reply [SECRET] [SECRET]"),
             "readable agent reply is masked on the parent thread");
+        File.WriteAllText(file, """{"Short":"root"}""");
+        const string taskLabel = "Message Type: NEW_TASK\nTask name: /root/review\nSender: /root\nPayload:\n";
+        string labelled = request.Replace("PIN ", taskLabel.Replace("\n", "\\n") + "root PIN ");
+        check(await Send(labelled) == 200 && transport.Body.Contains("/root/review") &&
+            transport.Body.Contains("[SECRET] PIN [SECRET]") && !transport.Body.Contains("/[SECRET]"),
+            "verified root label keeps only fixed addresses and masks the actual payload");
+        string answer = reply.Replace("reply ", "Message Type: FINAL_ANSWER\\nTask name: /root\\nSender: /root/review\\nPayload:\\n/root/review reply ");
+        check(await Send(answer, Parent, null) == 200 && transport.Body.Contains("Sender: /root/review") &&
+            transport.Body.Contains("/[SECRET]/review reply [SECRET]"), "a verified return address never exempts the same path in prose");
+        check(await Send(answer, Other, Parent) == 200 && !transport.Body.Contains("/root"), "other sender cannot borrow address labels");
+        var result = JsonSerializer.Serialize(new { input = new[] { new { type = "function_call_output",
+            call_id = "call_" + new string('b', 32), output = """{"task_name":"/root/review"}""" } } });
+        check(await Send(result, Parent, null) == 200 && transport.Body.Contains("/root/review") &&
+            await Send(result.Replace("call_b", "call_a"), Parent, null) == 200 && !transport.Body.Contains("/root"),
+            "only exact spawn result with the observed call ID keeps its routing address");
         var next = Payload + "AAAA";
         await Offer(Event(next, "followup_task"));
         check(await Send(Body(next), Other) == 422 && await Send(Body(next)) == 200,
             "verified follow-up uses only the previously bound child");
         await Offer(Event(next + "BBBB", "send_message", "/root/review"));
         check(await Send(Body(next + "BBBB")) == 200, "verified message to an absolute recipient");
+        string responsePayload = next + "CCCC";
+        var returned = Body(responsePayload, "/root", "/root/review");
+        check(await Send(returned, Parent, null) == 422, "unobserved encrypted return is blocked");
+        await Offer(Event(responsePayload, "send_message", "/root"), Child, Parent);
+        check(await Send(returned, Parent, null) == 200 && transport.Body.Contains(responsePayload) &&
+            transport.Body.Contains("PIN [SECRET] and [SECRET]"), "verified child can send an encrypted reply to its parent");
+        check(await Send(returned, Other, Parent) == 422 &&
+            await Send(returned.Replace("/root/review", "/root/checks"), Parent, null) == 422,
+            "encrypted reply cannot cross recipients or claim another sender");
         await Offer(Event(next, task: "nested"), Child, Parent);
         check(await Send(Body(next, "/root/review/nested", "/root/review"), Other, Child) == 200,
             "nested agent uses its immediate parent");
@@ -190,7 +214,7 @@ internal static class AgentHandoffChecks
         bool Verified(AgentHandoffs.Route route, string value = "", string path = "/root/review")
         {
             using var doc = JsonDocument.Parse(Body(value == "" ? Payload : value, path));
-            return store.VerifiedPart(route, filter, doc.RootElement.GetProperty("input")[0]).ValueKind == JsonValueKind.Object;
+            return store.Verify(route, filter, doc.RootElement.GetProperty("input")[0]).Encrypted.ValueKind == JsonValueKind.Object;
         }
         byte[] frame = Encoding.UTF8.GetBytes(Event(Payload));
         foreach (byte b in frame.AsSpan(0, frame.Length - 2)) stream.Feed([b]);

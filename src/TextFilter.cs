@@ -112,7 +112,7 @@ internal sealed class TextFilter
 
     // Only an explicit prose field can use the word rule. Contains() stays
     // strict for keys, headers, protocol validation and automatic approvals.
-    (int Index, int Length) Find(string text, int offset, bool prose)
+    (int Index, int Length) Find(string text, int offset, bool prose, int verifiedPrefix = 0)
     {
         while (text.AsSpan(offset).IndexOfAny(search) is >= 0 and var index)
         {
@@ -120,6 +120,8 @@ internal sealed class TextFilter
             foreach (var term in byFirst[text[offset]])
             {
                 if (!text.AsSpan(offset).StartsWith(term, StringComparison.Ordinal)) continue;
+                // Still check for credentials that straddle the label/body boundary.
+                if (offset + term.Length <= verifiedPrefix && term.Length <= 4) continue;
                 if (prose && smart != null && smart.Contains(term) &&
                     ((offset > 0 && char.IsAsciiLetter(text[offset - 1])) ||
                      (offset + term.Length < text.Length && char.IsAsciiLetter(text[offset + term.Length]))))
@@ -137,12 +139,12 @@ internal sealed class TextFilter
         if (++matches > 100_000) throw new UnsafePayload();
     }
 
-    string Replace(string text, ref int matches, bool prose = false)
+    string Replace(string text, ref int matches, bool prose = false, int verifiedPrefix = 0)
     {
         int before = matches;
         int offset = 0;
         StringBuilder? result = null;
-        while (Find(text, offset, prose) is (>= 0, _) and var match)
+        while (Find(text, offset, prose, verifiedPrefix) is (>= 0, _) and var match)
         {
             result ??= new StringBuilder();
             result.Append(text, offset, match.Index - offset).Append(Mask);
@@ -151,12 +153,12 @@ internal sealed class TextFilter
         }
         if (result is null) return text;
         string masked = result.Append(text, offset, text.Length - offset).ToString();
-        if (Find(masked, 0, prose).Index < 0) return masked;
+        if (Find(masked, 0, prose, verifiedPrefix).Index < 0) return masked;
         // Masking a neighbor can turn an embedded word into a standalone value.
         // Rescan the original strictly once, retaining the final safety check.
         if (!prose) throw new UnsafePayload();
         matches = before;
-        return Replace(text, ref matches);
+        return Replace(text, ref matches, verifiedPrefix: verifiedPrefix);
     }
 
     static JsonDocument ParseRequest(byte[] body, bool codex)
@@ -167,7 +169,7 @@ internal sealed class TextFilter
     }
 
     public Filtered Filter(byte[] body, bool codex = false, bool allowSmart = true,
-        Func<JsonElement, JsonElement>? verify = null)
+        Func<JsonElement, AgentHandoffs.Proof>? verify = null)
     {
         using var doc = ParseRequest(body, codex);
         if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new UnsafePayload();
@@ -418,14 +420,14 @@ internal sealed class TextFilter
 
     void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex,
         bool allowSmart = false, JsonElement call = default,
-        Func<JsonElement, JsonElement>? verify = null, JsonElement verified = default)
+        Func<JsonElement, AgentHandoffs.Proof>? verify = null, AgentHandoffs.Proof verified = default)
     {
         switch (item.ValueKind)
         {
             case JsonValueKind.Object:
                 string? kind = codex && part == Part.Input && item.TryGetProperty("type", out var type)
                     && type.ValueKind == JsonValueKind.String ? type.GetString() : null;
-                if (kind == "agent_message" && verify != null) verified = verify(item);
+                if (kind is "agent_message" or "function_call_output" && verify != null) verified = verify(item);
                 writer.WriteStartObject();
                 foreach (var p in item.EnumerateObject())
                 {
@@ -444,10 +446,17 @@ internal sealed class TextFilter
                     if (!(codex && ProtocolName(part, kind, p.Name)) && Contains(p.Name)
                         && !(codex && part == Part.ClientMetadata && p.Value.ValueKind == JsonValueKind.String))
                         throw new UnsafePayload(Rejection.PropertyName);
-                    if (codex && part == Part.Content && p.NameEquals("encrypted_content") && item.Equals(verified))
+                    if (codex && (part == Part.Content && p.NameEquals("encrypted_content") && item.Equals(verified.Encrypted)
+                        || part == Part.Input && verified.Addresses && p.Name is "author" or "recipient"
+                        || part == Part.Input && verified.TaskResult && p.NameEquals("output")))
                     {
                         // Only the verified JSON node can retain its exact upstream value.
                         p.WriteTo(writer);
+                        continue;
+                    }
+                    if (codex && part == Part.Content && p.NameEquals("text") && item.Equals(verified.Label))
+                    {
+                        writer.WriteString(p.Name, Replace(p.Value.GetString()!, ref matches, verifiedPrefix: verified.Prefix));
                         continue;
                     }
                     if (codex && WriteControl(item, p, part, kind, writer, ref matches)) continue;
