@@ -13,7 +13,8 @@ internal sealed class AgentHandoffs(TimeProvider clock)
     readonly Lock gate = new();
     readonly Dictionary<Key, Receipt> receipts = new();
     readonly record struct Key(string Account, Guid Session, Guid Parent, string ChildPath, string Digest, bool Reply = false);
-    sealed record Receipt(long Created, string ParentPath, Guid? ChildThread, int Matches, string? SpawnCall);
+    sealed record Receipt(long Created, string ParentPath, Guid? ChildThread, int Matches,
+        string CallId, string Method, string ArgumentsDigest, bool AbsoluteTarget);
 
     internal sealed record Route(string Account, Guid Session, Guid Thread, Guid? Parent)
     {
@@ -72,6 +73,10 @@ internal sealed class AgentHandoffs(TimeProvider clock)
             if (target is null || payload is null || !CodexProtocol.IsOpaqueValue(payload) ||
                 filter.HandoffMatches(payload) is not { } matches) return;
             var digest = Digest(payload);
+            var method = Field(item, "name")!;
+            var callId = Field(item, "call_id")!;
+            var argsDigest = Digest(args);
+            bool absoluteTarget = !spawn && target.StartsWith('/');
             lock (gate)
             {
                 string? author = SenderPath(route);
@@ -82,7 +87,8 @@ internal sealed class AgentHandoffs(TimeProvider clock)
                     (target == author[..author.LastIndexOf('/')] || target == ".."))
                 {
                     Save(new(route.Account, route.Session, parent, author, digest, Reply: true),
-                        new(clock.GetTimestamp(), author[..author.LastIndexOf('/')], route.Thread, matches, null));
+                        new(clock.GetTimestamp(), author[..author.LastIndexOf('/')], route.Thread, matches,
+                            callId, method, argsDigest, absoluteTarget));
                     return;
                 }
                 string prefix = author + "/";
@@ -102,7 +108,7 @@ internal sealed class AgentHandoffs(TimeProvider clock)
                         }
                     if (child == null) return;
                 }
-                Save(key, new(clock.GetTimestamp(), author, child, matches, spawn ? Field(item, "call_id") : null));
+                Save(key, new(clock.GetTimestamp(), author, child, matches, callId, method, argsDigest, absoluteTarget));
             }
         }
         // Invalid JSON and invalid escaped Unicode cannot establish provenance.
@@ -118,7 +124,33 @@ internal sealed class AgentHandoffs(TimeProvider clock)
     }
 
     internal readonly record struct Proof(JsonElement Encrypted = default, JsonElement Label = default,
-        int Prefix = 0, bool Addresses = false, bool TaskResult = false);
+        int Prefix = 0, bool Addresses = false, bool TaskResult = false, bool Arguments = false);
+
+    // A second spawn replays the first call in the same thread. Only keep the
+    // original argument string if every match belongs to its opaque message
+    // or the fixed root of an already verified target. Escapes, changes and
+    // additional matches fall back to ordinary argument scanning.
+    Proof VerifyArguments(Route route, TextFilter filter, JsonElement item, int? rootHits)
+    {
+        if (Field(item, "namespace") != "collaboration" || Field(item, "call_id") is not { } id ||
+            Field(item, "name") is not { } method || method is not ("spawn_agent" or "send_message" or "followup_task") ||
+            Field(item, "arguments") is not { Length: <= 262144 } args ||
+            args.Contains('\\') || filter.HandoffMatches(args) is not { } count || count == 0) return default;
+        string digest = Digest(args);
+        lock (gate)
+        {
+            foreach (var (key, record) in receipts)
+            {
+                if (record.CallId != id || record.Method != method || record.ArgumentsDigest != digest ||
+                    key.Account != route.Account || key.Session != route.Session || !Current(record) ||
+                    (key.Reply ? record.ChildThread != route.Thread || key.Parent != route.Parent : key.Parent != route.Thread) ||
+                    SenderPath(route) != (key.Reply ? key.ChildPath : record.ParentPath)) continue;
+                int extra = record.AbsoluteTarget ? rootHits ?? 0 : 0;
+                return new(Arguments: count == record.Matches + extra);
+            }
+        }
+        return default;
+    }
 
     // The fixed /root component can itself overlap a short value. Preserve it
     // only on a route observed from the provider. Never exempt a dynamic task
@@ -126,6 +158,8 @@ internal sealed class AgentHandoffs(TimeProvider clock)
     internal Proof Verify(Route route, TextFilter filter, JsonElement item)
     {
         int? rootHits = filter.HandoffMatches("/root");
+        if (Field(item, "type") == "function_call")
+            return VerifyArguments(route, filter, item, rootHits);
         if (Field(item, "type") == "function_call_output")
         {
             if (rootHits is not > 0 || Field(item, "call_id") is not { } call ||
@@ -135,7 +169,8 @@ internal sealed class AgentHandoffs(TimeProvider clock)
             lock (gate)
                 foreach (var (key, record) in receipts)
                     if (key.Parent == route.Thread && key.Session == route.Session && key.Account == route.Account &&
-                        record.SpawnCall == call && Current(record) && result == "{\"task_name\":\"" + key.ChildPath + "\"}")
+                        record.Method == "spawn_agent" && record.CallId == call && Current(record) &&
+                        result == "{\"task_name\":\"" + key.ChildPath + "\"}")
                         return new(TaskResult: true);
             return default;
         }

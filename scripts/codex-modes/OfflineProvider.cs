@@ -135,6 +135,10 @@ sealed class OfflineProvider : HttpMessageHandler
             if (!body.Contains("[SECRET]")) return new(HttpStatusCode.BadRequest);
             if (step == "spawn" && input[^1].TryGetProperty("output", out var result))
             {
+                var call = input.Single(i => i.GetProperty("type").ValueEquals("function_call"));
+                using var replay = JsonDocument.Parse(call.GetProperty("arguments").GetString()!);
+                if (!replay.RootElement.GetProperty("message").ValueEquals(envelope))
+                    return new(HttpStatusCode.BadRequest);
                 if (!result.ValueEquals("""{"task_name":"/root/review"}""")) return new(HttpStatusCode.BadRequest);
                 await child.Task.WaitAsync(TimeSpan.FromSeconds(15), ct);
             }

@@ -427,7 +427,7 @@ internal sealed class TextFilter
             case JsonValueKind.Object:
                 string? kind = codex && part == Part.Input && item.TryGetProperty("type", out var type)
                     && type.ValueKind == JsonValueKind.String ? type.GetString() : null;
-                if (kind is "agent_message" or "function_call_output" && verify != null) verified = verify(item);
+                if (kind is "agent_message" or "function_call_output" or "function_call" && verify != null) verified = verify(item);
                 writer.WriteStartObject();
                 foreach (var p in item.EnumerateObject())
                 {
@@ -448,6 +448,7 @@ internal sealed class TextFilter
                         throw new UnsafePayload(Rejection.PropertyName);
                     if (codex && (part == Part.Content && p.NameEquals("encrypted_content") && item.Equals(verified.Encrypted)
                         || part == Part.Input && verified.Addresses && p.Name is "author" or "recipient"
+                        || part == Part.Input && verified.Arguments && p.NameEquals("arguments")
                         || part == Part.Input && verified.TaskResult && p.NameEquals("output")))
                     {
                         // Only the verified JSON node can retain its exact upstream value.

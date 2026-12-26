@@ -24,6 +24,13 @@ internal static class AgentHandoffChecks
         return "event: " + type + "\r\ndata: " + JsonSerializer.Serialize(new { type, item }) + "\r\n\r\n";
     }
 
+    static string Replay(string frame)
+    {
+        int offset = frame.IndexOf("data: ", StringComparison.Ordinal) + 6;
+        using var doc = JsonDocument.Parse(frame[offset..]);
+        return JsonSerializer.Serialize(new { input = new[] { doc.RootElement.GetProperty("item") } });
+    }
+
     static string Body(string value, string target = "/root/review", string source = "/root") =>
         JsonSerializer.Serialize(new { stream = true, input = new[] { new
         {
@@ -90,6 +97,29 @@ internal static class AgentHandoffChecks
         check(await Send(request) == 200 && transport.Body.Contains(Payload) &&
             transport.Body.Contains("PIN [SECRET] and [SECRET]") && !transport.Body.Contains(Password),
             "headerless ChatGPT stream verifies reviewer while masking readable text");
+        var replay = Replay(Event(Payload));
+        check(await Send(replay, Parent, null) == 200 && transport.Body.Contains(Payload),
+            "parent replays the original encrypted call before launching a second reviewer");
+        foreach (var (label, altered) in new (string, string)[] {
+            ("changed call ID", replay.Replace("call_b", "call_a")),
+            ("changed method", replay.Replace("spawn_agent", "send_message")),
+            ("changed namespace", replay.Replace("collaboration", "other")),
+            ("changed argument", replay.Replace("review", "other")),
+            ("altered payload", replay.Replace(Payload, "x" + Payload)) })
+            check(await Send(altered, Parent, null) == 200 && !transport.Body.Contains("1438") &&
+                transport.Body.Contains("[SECRET]"), label + " gets ordinary argument masking");
+        check(await Send(replay, account: Account) == 200 && !transport.Body.Contains(Payload) &&
+            await Send(replay, Parent, null, account: Other) == 200 && !transport.Body.Contains(Payload) &&
+            await Send(replay, Other, null, session: Other) == 200 && !transport.Body.Contains(Payload),
+            "replayed calls cannot borrow another thread, account or session");
+        string inTask = Event(Payload + "TTTT", task: "job1438");
+        await Offer(inTask);
+        check(await Send(Replay(inTask), Parent, null) == 200 && !transport.Body.Contains("1438"),
+            "an observed call with a separate PIN in its task name stays masked");
+        string extra = Event(Payload + "EEEE", task: "job" + Password);
+        await Offer(extra);
+        check(await Send(Replay(extra), Parent, null) == 200 && !transport.Body.Contains(Password) &&
+            !transport.Body.Contains("1438"), "a credential outside the opaque payload overrides replay");
         var original = proxy;
         foreach (var (label, isolated) in new[] { ("restart", settings), ("block mode", settings with { Block = true }),
             ("preview", settings with { Preview = true }) })
@@ -141,11 +171,18 @@ internal static class AgentHandoffChecks
         check(await Send(Body(next), Other) == 422 && await Send(Body(next)) == 200,
             "verified follow-up uses only the previously bound child");
         await Offer(Event(next + "BBBB", "send_message", "/root/review"));
+        check(await Send(Replay(Event(next + "BBBB", "send_message", "/root/review")), Parent, null) == 200 &&
+            transport.Body.Contains(next + "BBBB") && transport.Body.Contains("/root/review"),
+            "replay keeps the exact encrypted message and its fixed target prefix");
         check(await Send(Body(next + "BBBB")) == 200, "verified message to an absolute recipient");
         string responsePayload = next + "CCCC";
         var returned = Body(responsePayload, "/root", "/root/review");
         check(await Send(returned, Parent, null) == 422, "unobserved encrypted return is blocked");
         await Offer(Event(responsePayload, "send_message", "/root"), Child, Parent);
+        var childReplay = Replay(Event(responsePayload, "send_message", "/root"));
+        check(await Send(childReplay) == 200 && transport.Body.Contains(responsePayload) &&
+            await Send(childReplay, Parent, null) == 200 && !transport.Body.Contains(responsePayload),
+            "only the child that sent the encrypted message can replay its call");
         check(await Send(returned, Parent, null) == 200 && transport.Body.Contains(responsePayload) &&
             transport.Body.Contains("PIN [SECRET] and [SECRET]"), "verified child can send an encrypted reply to its parent");
         check(await Send(returned, Other, Parent) == 422 &&
@@ -188,6 +225,8 @@ internal static class AgentHandoffChecks
             transport.Body.Contains(mixed) && transport.Body.Contains("[SECRET] PIN [SECRET]"),
             "known short word and PIN overlap only in the verified encrypted field");
         File.WriteAllText(file, """{"PinSuffix":438}""");
+        check(await Send(replay, Parent, null) == 200 && !transport.Body.Contains(Payload),
+            "new short credential revokes parent argument replay");
         check(await Send(request) == 422, "new shorter overlapping PIN invalidates the receipt");
         await Offer(Event(Payload + "BBBB"));
         File.WriteAllText(file, """{"NewCredential":"a1438z"}""");
