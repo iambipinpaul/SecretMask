@@ -7,6 +7,7 @@ using SecretMask;
 // No provider client or credentials. The only command ever emitted is a fixed printf.
 sealed class OfflineProvider : HttpMessageHandler
 {
+    string? cacheAlias;
     static readonly AsyncLocal<JsonElement> Incoming = new();
     static readonly Settings Fixture = new(["fixture.json"], false, 0, false, false, false, "identity",
         SmartKeys: SmartMatching.ParseKeys("Display:Mode"));
@@ -51,7 +52,17 @@ sealed class OfflineProvider : HttpMessageHandler
         var input = root.GetProperty("input").EnumerateArray().ToArray();
         var scenario = File.ReadAllLines("case");
         if (scenario[0] == "threads")
+        {
+            string? local = Incoming.Value.GetProperty("prompt_cache_key").GetString();
+            string? key = root.GetProperty("prompt_cache_key").GetString();
+            string thread = req.Headers.GetValues("Thread-ID").Single();
+            string session = req.Headers.GetValues("Session-ID").Single();
+            if (key == null || session != key ||
+                (scenario[1] == "spawn" && (key == local || body.Contains(local!) ||
+                (thread != session && req.Headers.GetValues("X-Codex-Parent-Thread-ID").Single() != session))))
+                throw new InvalidOperationException("Inconsistent parent or child cache routing.");
             return await ThreadResponse(input, body, scenario[1], token);
+        }
         int turn = int.Parse(scenario[0]);
         string mode = scenario[1];
         string marker = "MODE_OK_" + (char)('A' + turn / 26) + (char)('A' + turn % 26);
@@ -66,6 +77,19 @@ sealed class OfflineProvider : HttpMessageHandler
             req.Headers.GetValues("ChatGPT-Account-ID").Single() == "894c4dda-e4b6-4204-9374-d859d7468768" &&
             !body.Contains("test-canary-79031") && !req.Headers.ToString().Contains("test-canary-79031") &&
             body.Contains("[SECRET]") && !body.Contains("call_[SECRET]") && !body.Contains("rs_[SECRET]");
+        // The synthetic store contains the first four characters of this
+        // Codex-generated thread ID. Exercise the real wire shape on each turn.
+        if (!review && !compact)
+        {
+            string local = Incoming.Value.GetProperty("prompt_cache_key").GetString()!;
+            string? sent = root.TryGetProperty("prompt_cache_key", out var sentKey) ? sentKey.GetString() : null;
+            cacheAlias ??= sent;
+            if (sent == null || sent != cacheAlias || !Guid.TryParseExact(sent, "D", out _) ||
+                sent.Contains(local[..4]) || body.Contains(local) || req.Headers.ToString().Contains(local) ||
+                !req.Headers.TryGetValues("Thread-ID", out var ids) || ids.Single() != sent ||
+                !req.Headers.TryGetValues("Session-ID", out var sessions) || sessions.Single() != sent)
+                throw new InvalidOperationException($"Lost cache routing on turn {turn}.");
+        }
         // Persistent effort can append a developer note after the current prompt.
         if (!compact && !review && !result)
         {

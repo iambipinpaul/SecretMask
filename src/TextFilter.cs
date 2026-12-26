@@ -169,7 +169,7 @@ internal sealed class TextFilter
     }
 
     public Filtered Filter(byte[] body, bool codex = false, bool allowSmart = true,
-        Func<JsonElement, AgentHandoffs.Proof>? verify = null)
+        Func<JsonElement, AgentHandoffs.Proof>? verify = null, (string Original, string Alias)? cacheKey = null)
     {
         using var doc = ParseRequest(body, codex);
         if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new UnsafePayload();
@@ -177,7 +177,7 @@ internal sealed class TextFilter
         using var output = new MemoryStream();
         int matches = 0;
         using (var writer = new Utf8JsonWriter(output, new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-            Write(doc.RootElement, writer, ref matches, Part.Request, codex, allowSmart && smart != null, verify: verify);
+            Write(doc.RootElement, writer, ref matches, Part.Request, codex, allowSmart && smart != null, verify: verify, cacheKey: cacheKey);
         bool stream = doc.RootElement.TryGetProperty("stream", out var value) && value.ValueKind == JsonValueKind.True;
         return new(matches == 0 ? body : output.ToArray(), matches, stream);
     }
@@ -420,7 +420,8 @@ internal sealed class TextFilter
 
     void Write(JsonElement item, Utf8JsonWriter writer, ref int matches, Part part, bool codex,
         bool allowSmart = false, JsonElement call = default,
-        Func<JsonElement, AgentHandoffs.Proof>? verify = null, AgentHandoffs.Proof verified = default)
+        Func<JsonElement, AgentHandoffs.Proof>? verify = null, AgentHandoffs.Proof verified = default,
+        (string Original, string Alias)? cacheKey = null)
     {
         switch (item.ValueKind)
         {
@@ -458,6 +459,13 @@ internal sealed class TextFilter
                     if (codex && part == Part.Content && p.NameEquals("text") && item.Equals(verified.Label))
                     {
                         writer.WriteString(p.Name, Replace(p.Value.GetString()!, ref matches, verifiedPrefix: verified.Prefix));
+                        continue;
+                    }
+                    if (codex && part == Part.Request && cacheKey is { } key && p.NameEquals("prompt_cache_key") &&
+                        p.Value.ValueKind == JsonValueKind.String && p.Value.ValueEquals(key.Original))
+                    {
+                        RecordMatch(ref matches);
+                        writer.WriteString(p.Name, key.Alias);
                         continue;
                     }
                     if (codex && WriteControl(item, p, part, kind, writer, ref matches)) continue;

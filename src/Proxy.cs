@@ -160,7 +160,9 @@ internal sealed partial class Proxy
             // client_version is optional. Never echo a matching value into a URL.
             message.RequestUri = new Uri(CodexBackend + "/models");
         }
-        if (!settings.Preview) CopyHeaders(req, message, filter, anthropic, chatGpt);
+        var aliases = post && !settings.Preview && !settings.Block && gateway != null
+            ? CacheAliases(req.Headers, gateway, filter) : null;
+        if (!settings.Preview) CopyHeaders(req, message, filter, anthropic, chatGpt, aliases);
         if (models)
         {
             await Relay(ctx, message);
@@ -168,8 +170,16 @@ internal sealed partial class Proxy
         }
         bool strictBlock = settings.Block || (anthropic && !settings.MaskAnthropic);
         var route = chatGpt && !settings.Preview && !strictBlock ? AgentHandoffs.Route.Read(req.Headers) : null;
+        // A reviewer has a different thread ID but uses the parent's session
+        // as its cache key. Never accept a key supplied by unrelated metadata.
+        (string Original, string Alias)? cacheKey = null;
+        if (aliases != null)
+        {
+            var id = req.Headers["Session-ID"].FirstOrDefault() ?? req.Headers["Thread-ID"].FirstOrDefault();
+            if (id != null && aliases.TryGetValue(id, out var alias)) cacheKey = (id, alias);
+        }
         var result = filter.Filter(input.ToArray(), codex: chatGpt, allowSmart: !strictBlock,
-            verify: route != null ? item => handoffs.Verify(route, filter, item) : null);
+            verify: route != null ? item => handoffs.Verify(route, filter, item) : null, cacheKey: cacheKey);
         bool block = result.Matches > 0 && strictBlock;
         if (settings.Preview)
         {
@@ -215,7 +225,34 @@ internal sealed partial class Proxy
         return message.Headers.TryAddWithoutValidation(auth, value);
     }
 
-    static void CopyHeaders(HttpRequest req, HttpRequestMessage message, TextFilter filter, bool anthropic, bool chatGpt)
+    // Only direct routing headers establish a binding. Never infer it from a
+    // body value, tool output, or arbitrary client metadata. The handoff checks
+    // still use the local IDs. Only the upstream request gets the replacements.
+    static Dictionary<string, string>? CacheAliases(IHeaderDictionary headers, GatewayState identity, TextFilter filter)
+    {
+        Dictionary<string, string>? aliases = null;
+        string? scope = null;
+        foreach (var name in new[] { "Session-ID", "Thread-ID", "X-Codex-Parent-Thread-ID" })
+        {
+            if (!headers.TryGetValue(name, out var values) || values.Count != 1 ||
+                values[0] is not { Length: 36 } value || aliases?.ContainsKey(value) == true ||
+                !filter.Contains(value) || !filter.IsRoutingUuid(value) || value[14] is not ('4' or '7') ||
+                value[19] is not ('8' or '9' or 'a' or 'b' or 'A' or 'B')) continue;
+            scope ??= AgentHandoffs.Route.AccountScope(headers);
+            for (int attempt = 0; attempt < 128; attempt++)
+            {
+                string candidate = identity.CacheAlias(scope, value, attempt);
+                if (filter.Contains(candidate)) continue;
+                (aliases ??= new(StringComparer.Ordinal)).Add(value, candidate);
+                break;
+            }
+            // No safe candidate means ordinary omission, never the original ID.
+        }
+        return aliases;
+    }
+
+    static void CopyHeaders(HttpRequest req, HttpRequestMessage message, TextFilter filter, bool anthropic, bool chatGpt,
+        IReadOnlyDictionary<string, string>? aliases)
     {
         string[] allowed = chatGpt ? CodexHeaders : anthropic ? ["anthropic-version", "anthropic-beta"]
             : ["OpenAI-Organization", "OpenAI-Project", "OpenAI-Beta"];
@@ -230,8 +267,14 @@ internal sealed partial class Proxy
                 // Optional Codex telemetry can contain version numbers, paths and turn IDs.
                 // Omit it on a hit. Account routing must never be dropped or rewritten.
                 if (!chatGpt) throw new UnsafePayload(Rejection.Header);
-                if (name != "ChatGPT-Account-ID") continue;
-                if (!filter.IsRoutingUuid(value)) throw new UnsafePayload(Rejection.Header);
+                if (name == "ChatGPT-Account-ID")
+                {
+                    if (!filter.IsRoutingUuid(value)) throw new UnsafePayload(Rejection.Header);
+                }
+                else if (aliases != null && name is ("Session-ID" or "Thread-ID" or "X-Codex-Session-ID"
+                    or "X-Client-Request-ID" or "X-Codex-Parent-Thread-ID") && aliases.TryGetValue(value, out var alias))
+                    value = alias;
+                else continue;
             }
             message.Headers.TryAddWithoutValidation(name, value);
         }

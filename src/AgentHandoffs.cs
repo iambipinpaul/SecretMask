@@ -26,10 +26,14 @@ internal sealed class AgentHandoffs(TimeProvider clock)
             Guid? parent = Id(headers["X-Codex-Parent-Thread-ID"].ToString());
             if (headers.ContainsKey("X-Codex-Parent-Thread-ID") && (parent == null || parent == thread)) return null;
             if (parent == null && thread != session) return null;
+            return new(AccountScope(headers), session, thread, parent);
+        }
+
+        internal static string AccountScope(IHeaderDictionary headers)
+        {
             string account = headers["ChatGPT-Account-ID"].ToString();
             // Keep a digest only. A bearer refresh without account routing is a new scope.
-            return new(Digest(account.Length == 0 ? "token:" + headers.Authorization : "account:" + account),
-                session, thread, parent);
+            return Digest(account.Length == 0 ? "token:" + headers.Authorization : "account:" + account);
         }
     }
 
