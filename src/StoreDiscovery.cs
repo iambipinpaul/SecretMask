@@ -12,7 +12,7 @@ internal sealed class StoreDiscovery
     readonly Dictionary<string, Copy> copies = new(StringComparer.Ordinal);
     sealed record Copy(string Fingerprint, HashSet<string> Peers);
 
-    public (HashSet<string> Strict, HashSet<string> Smart) Load(string[] files, IReadOnlySet<string>? keys)
+    public (HashSet<string> Strict, HashSet<string> Smart) Load(string[] files, IReadOnlySet<string>? keys, bool allowEmpty)
     {
         var found = SecretSources.DiscoverFiles().ToHashSet(StringComparer.Ordinal);
         var missing = tracked.Where(path => !found.Contains(path)).ToArray();
@@ -39,7 +39,7 @@ internal sealed class StoreDiscovery
         try
         {
             // Explicit --file paths are always read, even when also discovered.
-            var read = SecretSources.Load([.. files, .. found], false, keys, Observe);
+            var read = SecretSources.Load([.. files, .. found], false, keys, Observe, allowEmpty);
             if (missing.Length > 0) Retire(missing);
             if (candidates.Count > 0) RememberCopies(candidates, fingerprints);
             return read;

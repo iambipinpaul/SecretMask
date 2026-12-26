@@ -41,6 +41,12 @@
     "features": { "secretmask": { "configureCodex": false, "nativeAot": false } },
     "waitFor": "postStartCommand"
   },
+  "wait_for_secrets": {
+    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
+    "remoteUser": "vscode",
+    "features": { "secretmask": { "mode": "live", "allowEmptySecrets": false } },
+    "waitFor": "postStartCommand"
+  },
   "resolute_live": {
     "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
     "remoteUser": "vscode",

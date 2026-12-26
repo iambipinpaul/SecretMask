@@ -169,7 +169,13 @@ Save changes to `secrets.json` or `Development.json` as usual. SecretMask reread
 
 [Aspire isolation](https://github.com/microsoft/aspire/blob/v17.0.1/src/Shared/UserSecrets/IsolatedUserSecretsHelper.cs) creates and removes a copy of the project's .NET store. With `--discover`, SecretMask tolerates the removal of a GUID-named .NET store only if its full JSON text matched another discovered .NET store when first seen, the copy stayed unchanged, and a matching peer path is still present and readable. The original can rotate. A GUID alone proves nothing, and two independent stores with identical contents can look like copies.
 
-Explicit `--file` paths always remain required. Other missing stores, unreadable or linked sources, and an empty aggregate still block forwarding. Restore the required file or restart after confirming an intentional removal. Restarting clears the in-memory history.
+Explicit `--file` paths always remain required. Other missing stores and unreadable or linked sources still block forwarding. Restore the required file or restart after confirming an intentional removal. Restarting clears the in-memory history.
+
+### Starting without secrets
+
+The standalone gateway requires at least one usable value by default. With live `--chatgpt --discover`, add `--allow-empty-secrets` to forward after a successful scan that finds no values. The [Dev Container Feature](features/README.md#use-live-mode) enables this in live mode by default. Preview stays offline.
+
+**An empty first scan means no stored secrets can be masked yet.** SecretMask cannot distinguish a new project from a missing mount at startup. If your stores should already exist, verify them before sending sensitive text or require a nonempty scan. The health response includes `"empty_stores":true` while the current scan has no usable values. Previously loaded values remain protected even if you clear every key from a file.
 
 ### Optional smart matching for public settings
 

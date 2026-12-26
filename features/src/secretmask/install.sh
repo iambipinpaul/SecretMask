@@ -9,6 +9,7 @@ home=$(getent passwd "$account" | cut -d: -f6)
 case "$home" in /home/*) ;; *) fail 'Expected a development account under /home.' ;; esac
 case "${CONFIGURECODEX:-true}" in true|false) ;; *) fail 'configureCodex must be a boolean.' ;; esac
 case "${MODE-preview}" in preview|live) ;; *) fail 'mode must be preview or live.' ;; esac
+case "${ALLOWEMPTYSECRETS-true}" in true|false) ;; *) fail 'allowEmptySecrets must be a boolean.' ;; esac
 . /etc/os-release
 case "$ID:$VERSION_ID" in
     ubuntu:24.04) icu=libicu74; ssl=libssl3t64 ;;
@@ -63,6 +64,7 @@ ln -sfn secretmask-gateway /usr/local/bin/secretmask-preview
 install -m 0644 demo.json smart-demo.json verify.py checksums.txt "$dest/"
 printf '%s\n' "$keys" > "$dest/smart-keys"
 printf '%s\n' "${MODE-preview}" > "$dest/mode"
+printf '%s\n' "${ALLOWEMPTYSECRETS-true}" > "$dest/allow-empty-secrets"
 printf '%s\n' "${CONFIGURECODEX:-true}" > "$dest/configure"
 printf '%s\n' "$home" > "$dest/home"
 printf '%s\n' "$account" > "$dest/account"

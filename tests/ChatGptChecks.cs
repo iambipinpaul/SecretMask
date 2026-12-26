@@ -72,9 +72,11 @@ internal static class ChatGptChecks
             "generated config uses Codex sign-in and a separate helper without embedding a key");
         var settings = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file]) with { Port = 0 };
         var live = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets"]) with { Port = 0 };
+        var empty = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets",
+            "--allow-empty-secrets"]) with { Port = 0 };
         var smart = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file,
             "--smart-keys", "Display:Mode"]) with { Port = 0 };
-        foreach (var scenario in new[] { settings with { Preview = true }, settings, live, smart })
+        foreach (var scenario in new[] { settings with { Preview = true }, settings, empty, live, smart })
         {
             var transport = new ChatTransport();
             using var upstream = new HttpClient(transport);
@@ -158,6 +160,65 @@ internal static class ChatGptChecks
                 using var promoted = await Call(Responses, """{"input":"automatic auto"}""");
                 check(promoted.IsSuccessStatusCode && transport.Body == """{"input":"[SECRET]matic [SECRET]"}""",
                     "a password collision immediately restores strict forwarding");
+                await app.StopAsync();
+                continue;
+            }
+
+            if (scenario.AllowEmptySecrets)
+            {
+                const string emptyHealth = """{"service":"SecretMask","preview":false,"empty_stores":true}""";
+                check(await local.GetStringAsync("/health") == emptyHealth && transport.Calls == 0,
+                    "clean empty scan reports live forwarding without active values");
+                using (var plain = await Call(Responses, """{"input":"hello"}"""))
+                    check(plain.IsSuccessStatusCode && transport.Calls == 1 && transport.Body == """{"input":"hello"}""",
+                        "fresh live container can chat before provisioning");
+                using (var catalog = await Call(Models, null))
+                    check(catalog.IsSuccessStatusCode && transport.Calls == 2 && transport.Target == Origin + Models[3..],
+                        "model discovery works before provisioning");
+                await Deny("missing key with no secrets", edit: r => r.Headers.Remove("X-SecretMask-Key"), status: 401);
+                await Deny("file input with no secrets", body: """{"input":[{"type":"input_file","file_data":"fake"}]}""", status: 422);
+
+                var invalidRoot = Directory.CreateDirectory(Path.Combine(home, "invalid-profile", "Microsoft"));
+                File.WriteAllText(Path.Combine(invalidRoot.FullName, "UserSecrets"), "not a directory");
+                Environment.SetEnvironmentVariable("APPDATA", invalidRoot.Parent!.FullName);
+                try { await Deny("invalid discovery root with empty forwarding enabled", status: 503); }
+                finally { Environment.SetEnvironmentVariable("APPDATA", null); }
+
+                var folder = Directory.CreateDirectory(Path.Combine(home, ".microsoft", "usersecrets", "fresh"));
+                var first = Path.Combine(folder.FullName, "secrets.json");
+                Directory.CreateDirectory(first);
+                await Deny("directory in place of the first secret file", status: 503);
+                Directory.Delete(first);
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.CreateSymbolicLink(first, file);
+                    await Deny("linked secret file with empty forwarding enabled", status: 503);
+                    File.Delete(first);
+                }
+                File.WriteAllText(first, "{}");
+                check(await local.GetStringAsync("/health") == emptyHealth, "an empty JSON object is a clean empty store");
+                File.WriteAllText(first, "{");
+                await Deny("invalid first save with empty discovery enabled", status: 503);
+                using (var invalid = await local.GetAsync("/health"))
+                    check(invalid.StatusCode == HttpStatusCode.ServiceUnavailable && transport.Calls == 2,
+                        "a parse failure never advertises empty readiness");
+                File.WriteAllText(first, """{"Password":"test-only-pear"}""");
+                using (var masked = await Call(Responses, """{"input":"test-only-pear"}"""))
+                    check(masked.IsSuccessStatusCode && transport.Calls == 3 && transport.Body == """{"input":"[SECRET]"}""",
+                        "first manual secret is protected on the next request without health polling");
+                check(await local.GetStringAsync("/health") == """{"service":"SecretMask","preview":false}""",
+                    "warning clears after the first usable secret");
+                File.WriteAllText(first, "{}");
+                using (var retained = await Call(Responses, """{"input":"test-only-pear"}"""))
+                    check(retained.IsSuccessStatusCode && transport.Calls == 4 && transport.Body == """{"input":"[SECRET]"}""" &&
+                        await local.GetStringAsync("/health") == emptyHealth, "clearing all keys preserves history and reports empty stores");
+                File.Delete(first);
+                await Deny("missing required store even with empty forwarding enabled", status: 503);
+                File.WriteAllText(first, """{"Token":"fictional-next"}""");
+                using (var restored = await Call(Responses, """{"input":"test-only-pear fictional-next"}"""))
+                    check(restored.IsSuccessStatusCode && transport.Calls == 5 && transport.Body == """{"input":"[SECRET] [SECRET]"}""",
+                        "restoring a missing store protects both generations");
+                folder.Delete(recursive: true);
                 await app.StopAsync();
                 continue;
             }

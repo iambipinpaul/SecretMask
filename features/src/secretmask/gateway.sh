@@ -12,6 +12,7 @@ fail() { printf 'SecretMask: %s\n' "$*" >&2; exit 1; }
 [[ $EUID != 0 && "$HOME" == "$(cat "$assets/home")" && -O "$HOME" ]] || fail 'Run as the configured non-root remoteUser.'
 [[ ! -L "$base" && ! -L "$state" ]] || fail 'Refusing symlinked state.'
 mode=$(cat "$assets/mode")
+allow_empty=false
 configure=$(cat "$assets/configure")
 case "$mode" in
   preview) preview=true; options=(--preview --file "$assets/demo.json") ;;
@@ -19,6 +20,12 @@ case "$mode" in
     [[ ${0##*/} != secretmask-preview ]] || fail 'This container uses live mode. Use secretmask-gateway.'
     preview=false
     options=(--discover --wait-for-secrets)
+    allow_empty=$(cat "$assets/allow-empty-secrets")
+    case "$allow_empty" in
+      true) options+=(--allow-empty-secrets) ;;
+      false) ;;
+      *) fail 'Unknown empty-store policy. Rebuild the container.' ;;
+    esac
     ;;
   *) fail 'Unknown gateway mode. Rebuild the container.' ;;
 esac
@@ -30,13 +37,21 @@ if [[ -n "$smart_keys" ]]; then
     fi
 fi
 waiting=false
-blocked='Live forwarding blocked. Check the container user’s .NET and Aspire development stores. At least one usable value is required.'
+empty=false
+warning='No active secret values found. Live requests can reach the provider. Check any expected mounts before sending sensitive text.'
+blocked='Live forwarding blocked. Check required files, permissions and JSON in the .NET and Aspire stores.'
+if [[ "$allow_empty" == false ]]; then blocked+=' At least one usable value is required.'; fi
 health() {
     local response
     waiting=false
+    empty=false
     response=$(curl -qs --max-time 2 --noproxy '*' --cacert "$ca" -w '%{http_code}' https://127.0.0.1:5279/health) || return 1
     if [[ "$mode" == live && "$response" == '{"service":"SecretMask","preview":false,"ready":false}503' ]]; then
         waiting=true
+        return 0
+    fi
+    if [[ "$allow_empty" == true && "$response" == '{"service":"SecretMask","preview":false,"empty_stores":true}200' ]]; then
+        empty=true
         return 0
     fi
     [[ "$response" == '{"service":"SecretMask","preview":'"$preview"'}200' ]]
@@ -46,6 +61,7 @@ case "${1:-status}" in
     health || fail "Expected $mode gateway on 127.0.0.1:5279. Check startup and secret sources."
     [[ "$waiting" == false ]] || fail "$blocked"
     echo "SecretMask $mode healthy on 127.0.0.1:5279"
+    if [[ "$empty" == true ]]; then echo "Warning: $warning" >&2; fi
     exit 0 ;;
   start) ;;
   *) fail 'Usage: secretmask-gateway start|status' ;;
@@ -88,3 +104,4 @@ elif [[ "$configure" == true ]]; then
 else
     echo "SecretMask $mode gateway ready. Codex settings unchanged. See ~/.local/share/secretmask-preview/provider.toml."
 fi
+if [[ "$empty" == true ]]; then echo "Warning: $warning" >&2; fi

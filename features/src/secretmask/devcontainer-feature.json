@@ -8,7 +8,12 @@
       "type": "string",
       "enum": ["preview", "live"],
       "default": "preview",
-      "description": "Preview uses fictional values offline. Live discovers this container user's .NET and Aspire secrets and forwards masked requests with ChatGPT sign-in."
+      "description": "Preview uses fictional values offline. Live forwards with ChatGPT sign-in and masks values found in the container user's .NET and Aspire stores."
+    },
+    "allowEmptySecrets": {
+      "type": "boolean",
+      "default": true,
+      "description": "In live mode, forward after a successful scan with no stored values. Set false to wait for secrets before forwarding. Missing required files and read errors still block."
     },
     "nativeAot": {
       "type": "boolean",

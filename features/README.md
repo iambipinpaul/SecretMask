@@ -50,7 +50,11 @@ Replace the previous Feature entry and rebuild the container. The following exam
 }
 ```
 
-1. Make the required development secrets available **inside the container**, under the same user as Codex. SecretMask discovers all projects under `~/.microsoft/usersecrets/<id>/secrets.json` and `~/.aspire/secrets/<id>/Development.json`. Host stores are separate. Use your usual provisioning process or mount only the required stores read-only at runtime. Avoid committing secrets or baking them into the image.
+**Live mode starts with no secrets by default.** With `"allowEmptySecrets": true`, a successful empty scan allows chat and model discovery. The gateway warns at startup and in `secretmask-gateway status` when no values are present. Until the first value is loaded, it cannot mask credentials in your prompts or tool output.
+
+If your container depends on mounted secrets, add `"allowEmptySecrets": false` next to `"mode": "live"` to require a nonempty scan. An absent mount at first startup can look like an empty project. Preview always stays offline.
+
+1. When you have development secrets, make them available **inside the container**, under the same user as Codex. SecretMask discovers all projects under `~/.microsoft/usersecrets/<id>/secrets.json` and `~/.aspire/secrets/<id>/Development.json`. Host stores are separate. Use your usual provisioning process or mount only the required stores read-only at runtime. Avoid committing secrets or baking them into the image.
 2. Reconnect over SSH or open a fresh container terminal. Run the checks below. Expect `SecretMask live healthy` and a ChatGPT login. If needed, use `codex login --device-auth` where enabled. Keep the host's Codex credentials off the container.
 3. Start a **new remote Codex chat**. A normal model reply should replace the offline decision message. To check masking, use only a unique fictional value registered in a development store. A normal reply by itself cannot prove the gateway handled it.
 
@@ -61,7 +65,7 @@ codex login status
 
 **Editing secrets** works without restarting the gateway. It rereads the container's stores on each supported request and health check. Previously loaded values stay protected until the process exits. Save a valid file before using the new value. With bind mounts, check that the container can see the updated file.
 
-**If forwarding is blocked**, check for a missing required store, an incomplete save, or a permissions problem. The live listener returns HTTP 503 until it can read the required files and load at least one usable value. Restore the file or restart the gateway after confirming an intentional removal. A healthy status cannot tell you whether every intended secret is present.
+**If forwarding is blocked**, check for a missing required store, an incomplete save, or a permissions problem. These still cause HTTP 503 with either setting. Restore the file or restart the gateway after confirming an intentional removal. A healthy status cannot tell you whether every intended secret is present.
 
 Codex supplies its ChatGPT credential to the local gateway, which sends it to the [first-party Codex backend](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway) with the masked request. No OpenAI API key is needed. Your subscription and workspace restrictions apply. Only use this in a trusted container. The gateway handles the session credential in memory.
 
@@ -109,7 +113,7 @@ To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the p
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
 
-Version 0.1.10 keeps forwarding when Aspire removes an unchanged isolated copy that SecretMask [identified during discovery](../README.md#editing-secrets-while-the-gateway-runs). This also works when you rotate the original while the copy exists.
+Version 0.1.10 lets live sessions start with empty stores by default. Set `allowEmptySecrets` to `false` to keep the previous behavior. It also keeps forwarding when Aspire removes an unchanged isolated copy that SecretMask [identified during discovery](../README.md#editing-secrets-while-the-gateway-runs), even if you rotated the original while the copy existed.
 
 Version 0.1.9 fixes HTTP 422 errors caused by short matches in recognized agent message and tool IDs. It also preserves known model and service tier settings. Strict matching remains the default for text. [Smart matching](#optional-smart-matching) is opt-in for selected public settings.
 

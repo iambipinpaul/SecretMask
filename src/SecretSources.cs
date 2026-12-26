@@ -10,7 +10,8 @@ internal static class SecretSources
         Load(files, discover, null).Strict.ToArray();
 
     public static (HashSet<string> Strict, HashSet<string> Smart) Load(
-        string[] files, bool discover, IReadOnlySet<string>? smartKeys, Action<string, string>? observe = null)
+        string[] files, bool discover, IReadOnlySet<string>? smartKeys, Action<string, string>? observe = null,
+        bool allowEmpty = false)
     {
         var values = new HashSet<string>(StringComparer.Ordinal);
         var smart = new HashSet<string>(StringComparer.Ordinal);
@@ -41,7 +42,7 @@ internal static class SecretSources
             }
         }
 
-        if (values.Count == 0 && smart.Count == 0)
+        if (!allowEmpty && values.Count == 0 && smart.Count == 0)
             throw new InvalidDataException("No usable secret values were found.");
         return (values, smart);
     }
@@ -82,7 +83,7 @@ internal static class SecretSources
         foreach (var project in Directory.EnumerateDirectories(root, "*", options))
         {
             if (!IsStoreDirectory(project)) throw new InvalidDataException("Project directory disappeared.");
-            foreach (var file in Directory.EnumerateFiles(project, filename, options))
+            foreach (var file in Directory.EnumerateFileSystemEntries(project, filename, options))
                 yield return file;
         }
     }
@@ -94,7 +95,9 @@ internal static class SecretSources
             var attributes = File.GetAttributes(path);
             if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("Linked secret directories are unsupported.");
-            return (attributes & FileAttributes.Directory) != 0;
+            if ((attributes & FileAttributes.Directory) == 0)
+                throw new InvalidDataException("Expected a directory for secret discovery.");
+            return true;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
