@@ -13,7 +13,12 @@
     "allowEmptySecrets": {
       "type": "boolean",
       "default": true,
-      "description": "In live mode, forward after a successful scan with no stored values. Set false to wait for secrets before forwarding. Missing required files and read errors still block."
+      "description": "In live mode, forward after a successful scan with no stored values. Set false to require at least one current value, including after file removal."
+    },
+    "allowRemovedSecretFiles": {
+      "type": "boolean",
+      "default": true,
+      "description": "In live mode, keep forwarding after discovered files disappear. Loaded values stay masked until shutdown. Set false to require previously discovered stores except recognized temporary copies."
     },
     "nativeAot": {
       "type": "boolean",

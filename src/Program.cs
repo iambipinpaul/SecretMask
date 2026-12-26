@@ -4,7 +4,7 @@ namespace SecretMask;
 
 internal sealed record Settings(string[] Files, bool Discover, int Port, bool Preview, bool Block, bool MaskAnthropic,
     string? ChatGptState = null, bool WaitForSecrets = false, IReadOnlySet<string>? SmartKeys = null,
-    bool AllowEmptySecrets = false)
+    bool AllowEmptySecrets = false, bool AllowRemovedSecretFiles = false)
 {
     public bool ChatGpt => ChatGptState != null;
 
@@ -14,7 +14,7 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
         IReadOnlySet<string>? smartKeys = null;
         string? state = null;
         int port = 0;
-        bool chatGpt = false, waitForSecrets = false, allowEmptySecrets = false;
+        bool chatGpt = false, waitForSecrets = false, allowEmptySecrets = false, allowRemovedSecretFiles = false;
         bool discover = false, preview = false, block = false, maskAnthropic = false;
         for (int i = 0; i < args.Length; i++)
         {
@@ -27,6 +27,7 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
                     break;
                 case "--wait-for-secrets": waitForSecrets = true; break;
                 case "--allow-empty-secrets": allowEmptySecrets = true; break;
+                case "--allow-removed-secret-files": allowRemovedSecretFiles = true; break;
                 case "--chatgpt": chatGpt = true; break;
                 case "--state-dir" when i + 1 < args.Length: state = Path.GetFullPath(args[++i]); break;
                 case "--port" when i + 1 < args.Length && int.TryParse(args[++i], out port) && port is >= 1 and <= 65535: break;
@@ -36,11 +37,12 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
                 default: throw new ArgumentException();
             }
         }
-        if ((waitForSecrets || allowEmptySecrets) && (!chatGpt || !discover || preview || files.Count > 0)) throw new ArgumentException();
+        if ((waitForSecrets || allowEmptySecrets || allowRemovedSecretFiles) &&
+            (!chatGpt || !discover || preview || files.Count > 0)) throw new ArgumentException();
         if ((!discover && files.Count == 0) || (block && maskAnthropic) ||
             chatGpt != (state != null) || (chatGpt && maskAnthropic)) throw new ArgumentException();
         return new(files.ToArray(), discover, port == 0 ? (chatGpt ? 5279 : 5278) : port,
-            preview, block, maskAnthropic, state, waitForSecrets, smartKeys, allowEmptySecrets);
+            preview, block, maskAnthropic, state, waitForSecrets, smartKeys, allowEmptySecrets, allowRemovedSecretFiles);
     }
 }
 
@@ -59,6 +61,8 @@ internal static class Program
                            Use key names only. Credentials and blocking modes always use strict matching.
         --wait-for-secrets With live --chatgpt --discover, listen locally but return 503 until stores are usable.
         --allow-empty-secrets Allow live --chatgpt --discover to forward after a clean scan with no values.
+        --allow-removed-secret-files Keep forwarding after discovered files disappear. Loaded values stay masked
+                           until shutdown. Use --allow-empty-secrets too if no active values will remain.
         --preview          Return only a local decision and match count. Never call a provider.
         --block            Reject a request on any match. Default OpenAI action is masking.
         --mask-anthropic   Opt into experimental Anthropic masking. Default is blocking on a match.

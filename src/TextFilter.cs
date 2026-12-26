@@ -10,7 +10,9 @@ namespace SecretMask;
 internal sealed class SecretIndex(Settings settings)
 {
     readonly Lock gate = new();
-    readonly StoreDiscovery? discovery = settings.Discover ? new() : null;
+    // Only strict discovery pins paths. Both policies reread the current stores
+    // and use the same retained index, even after the last file disappears.
+    readonly StoreDiscovery? trackedStores = settings.Discover && !settings.AllowRemovedSecretFiles ? new() : null;
     readonly HashSet<string> strict = new(StringComparer.Ordinal);
     readonly HashSet<string> smart = new(StringComparer.Ordinal);
     TextFilter? current;
@@ -22,9 +24,9 @@ internal sealed class SecretIndex(Settings settings)
         lock (gate)
         {
             var keys = settings.Block ? null : settings.SmartKeys;
-            var read = discovery is null
-                ? SecretSources.Load(settings.Files, false, keys)
-                : discovery.Load(settings.Files, keys, settings.AllowEmptySecrets);
+            var read = trackedStores is null
+                ? SecretSources.Load(settings.Files, settings.Discover, keys, allowEmpty: settings.AllowEmptySecrets)
+                : trackedStores.Load(settings.Files, keys, settings.AllowEmptySecrets);
             // Report the current scan separately from retained history.
             empty = read.Strict.Count == 0 && read.Smart.Count == 0;
             if (current is null || !strict.IsSupersetOf(read.Strict) || !smart.IsSupersetOf(read.Smart))

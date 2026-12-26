@@ -10,7 +10,9 @@ blocked() {
     if message=$(secretmask-gateway status 2>&1); then exit 1; fi
     grep -q 'Live forwarding blocked' <<<"$message"
 }
-if [[ ${2:-allow} == wait ]]; then
+empty_policy=${2:-allow}
+removal_policy=${3:-allow}
+if [[ $empty_policy == wait ]]; then
     blocked
 else
     status=$(secretmask-gateway status 2>&1)
@@ -38,5 +40,21 @@ secretmask-gateway status
 printf '%s\n' '{"Other":"synthetic-aspire-5137"}' > "$aspire/Development.json"
 secretmask-gateway start
 rm "$aspire/Development.json"
+if [[ $removal_policy == require ]]; then
+    blocked
+else
+    secretmask-gateway status
+fi
+rm "$dotnet/secrets.json"
+if [[ $removal_policy == require || $empty_policy == wait ]]; then
+    blocked
+else
+    status=$(secretmask-gateway status 2>&1)
+    [[ "$status" == *'live healthy'* && "$status" == *'No active secret values'* ]]
+fi
+printf '%s\n' '{"Other":"synthetic-aspire-1253"}' > "$aspire/Development.json"
+printf '%s\n' '{' > "$dotnet/secrets.json"
 blocked
-echo 'PASS  Live empty-store policy, rotation, isolated cleanup and required source removal'
+printf '%s\n' '{"Demo":"synthetic-new-9358"}' > "$dotnet/secrets.json"
+secretmask-gateway status
+echo 'PASS  Live empty and removed file policies, rotation, isolated cleanup and recovery'

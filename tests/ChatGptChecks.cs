@@ -74,9 +74,11 @@ internal static class ChatGptChecks
         var live = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets"]) with { Port = 0 };
         var empty = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets",
             "--allow-empty-secrets"]) with { Port = 0 };
+        var removable = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets",
+            "--allow-empty-secrets", "--allow-removed-secret-files", "--smart-keys", "Display:Mode"]) with { Port = 0 };
         var smart = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file,
             "--smart-keys", "Display:Mode"]) with { Port = 0 };
-        foreach (var scenario in new[] { settings with { Preview = true }, settings, empty, live, smart })
+        foreach (var scenario in new[] { settings with { Preview = true }, settings, removable, empty, live, smart })
         {
             var transport = new ChatTransport();
             using var upstream = new HttpClient(transport);
@@ -115,6 +117,58 @@ internal static class ChatGptChecks
                 var code = (int)reply.StatusCode;
                 check((status.HasValue ? code == status : code is >= 400 and < 500) && before == transport.Calls &&
                     !text.Contains(Secret) && !text.Contains(key), "ChatGPT rejects " + name + " locally");
+            }
+
+            if (scenario.AllowRemovedSecretFiles)
+            {
+                var project = Directory.CreateDirectory(Path.Combine(home, ".microsoft", "usersecrets", "removable"));
+                var host = Directory.CreateDirectory(Path.Combine(home, ".aspire", "secrets", "removable"));
+                var userFile = Path.Combine(project.FullName, "secrets.json");
+                var hostFile = Path.Combine(host.FullName, "Development.json");
+                async Task Masked(string name, string input, string expectedText, string route = Responses)
+                {
+                    int calls = transport.Calls;
+                    using var result = await Call(route, JsonSerializer.Serialize(new { input }));
+                    check(result.IsSuccessStatusCode && transport.Calls == calls + 1 &&
+                        transport.Body == JsonSerializer.Serialize(new { input = expectedText }), name);
+                }
+
+                File.WriteAllText(userFile, """{"Db":"Server=test;Password=fixture-old","Password":"auto"}""");
+                File.WriteAllText(hostFile, """{"Token":"fixture-host","Display:Mode":"auto"}""");
+                const string history = "fixture-old fixture-host automatic";
+                const string protectedText = "[SECRET] [SECRET] [SECRET]matic";
+                await Masked("live discovery masks extracted credentials and strict collisions", history, protectedText);
+                File.Delete(userFile);
+                await Masked("deleting one file preserves strict protection over a remaining smart key", history, protectedText);
+                File.WriteAllText(hostFile, """{"Token":"fixture-rotated"}""");
+                await Masked("remaining stores refresh while a file is absent", history + " fixture-rotated",
+                    protectedText + " [SECRET]", Responses + "/compact");
+
+                host.Delete(recursive: true);
+                await Masked("deleting the last store retains all observed secrets", history + " fixture-rotated",
+                    protectedText + " [SECRET]");
+                check(await local.GetStringAsync("/health") == """{"service":"SecretMask","preview":false,"empty_stores":true}""",
+                    "last removal reports no active sources even with retained values");
+                using (var afterRemoval = await Call(Models, null))
+                    check(afterRemoval.IsSuccessStatusCode && transport.Target == Origin + Models[3..], "model discovery after last removal");
+                File.WriteAllText(userFile, "{");
+                await Deny("invalid replacement despite retained masks", status: 503);
+                using (var oversized = File.OpenWrite(userFile)) oversized.SetLength(4 * 1024 * 1024 + 1);
+                await Deny("oversized replacement despite retained masks", status: 503);
+                if (!OperatingSystem.IsWindows())
+                {
+                    File.Delete(userFile);
+                    File.CreateSymbolicLink(userFile, file);
+                    await Deny("linked replacement despite retained masks", status: 503);
+                    File.Delete(userFile);
+                }
+                File.WriteAllText(userFile, """{"Token":"fixture-next"}""");
+                await Masked("recreated file adds secrets to the retained history on the next request",
+                    history + " fixture-rotated fixture-next", protectedText + " [SECRET] [SECRET]");
+                project.Delete(recursive: true);
+                await Masked("second deletion still protects the replacement", "fixture-next", "[SECRET]");
+                await app.StopAsync();
+                continue;
             }
 
             if (scenario.SmartKeys != null)

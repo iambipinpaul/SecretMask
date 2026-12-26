@@ -167,9 +167,11 @@ SecretMask skips appsettings files. It collects nonblank strings and numbers fro
 
 Save changes to `secrets.json` or `Development.json` as usual. SecretMask rereads the stores on each supported request and health check. A successful refresh protects new values and keeps previously loaded values in memory until shutdown for replayed chat history. Changes made and undone between reads can go unseen. If a save leaves invalid JSON, forwarding stops with HTTP 503 and resumes on the next valid refresh.
 
-[Aspire isolation](https://github.com/microsoft/aspire/blob/v17.0.1/src/Shared/UserSecrets/IsolatedUserSecretsHelper.cs) creates and removes a copy of the project's .NET store. With `--discover`, SecretMask tolerates the removal of a GUID-named .NET store only if its full JSON text matched another discovered .NET store when first seen, the copy stayed unchanged, and a matching peer path is still present and readable. The original can rotate. A GUID alone proves nothing, and two independent stores with identical contents can look like copies.
+Live Dev Containers keep forwarding by default when an automatically discovered file disappears. If you delete `secrets.json` and later recreate it with a new password, the gateway masks both passwords after the next successful scan. A restart clears the in-memory history. After a restart, a deleted file's values are protected only if they can be loaded again.
 
-Explicit `--file` paths always remain required. Other missing stores and unreadable or linked sources still block forwarding. Restore the required file or restart after confirming an intentional removal. Restarting clears the in-memory history.
+The standalone gateway requires previously discovered paths by default. To allow removal, use `--allow-removed-secret-files` with live `--chatgpt --discover`. Add `--allow-empty-secrets` if you also want to continue when no values remain on disk. Explicit `--file` paths always remain required and cannot be combined with these flags. Read errors, linked sources and malformed JSON still stop forwarding.
+
+When paths are required, [Aspire isolation](https://github.com/microsoft/aspire/blob/v17.0.1/src/Shared/UserSecrets/IsolatedUserSecretsHelper.cs) still gets a narrow exception. A GUID-named .NET store can disappear if its full JSON text matched another discovered .NET store when first seen, the copy stayed unchanged, and a matching peer path is still present and readable. The original can rotate. Two independent stores with identical contents can look like copies.
 
 ### Starting without secrets
 

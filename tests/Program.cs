@@ -65,6 +65,12 @@ try
         "preview rejects empty live forwarding");
     ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--file", dotnet, "--allow-empty-secrets"]),
         "empty discovery cannot waive an explicit file");
+    ExpectFailure(() => Settings.Parse(["--discover", "--allow-removed-secret-files"]),
+        "API-key mode rejects optional removal");
+    ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--preview", "--allow-removed-secret-files"]),
+        "preview rejects optional removal");
+    ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--file", dotnet, "--allow-removed-secret-files"]),
+        "optional removal cannot waive an explicit file");
     Environment.SetEnvironmentVariable("APPDATA", home);
     var win = Path.Combine(home, "Microsoft", "UserSecrets", "three", "secrets.json");
     Put(win, """{"Local":"win-fixture"}""");

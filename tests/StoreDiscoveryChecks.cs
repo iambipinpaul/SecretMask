@@ -121,5 +121,30 @@ internal static class StoreDiscoveryChecks
         Blocked(invalid, "a failed first read cannot establish a copy");
         File.Delete(original);
         File.Delete(other);
+
+        var requireValue = new SecretIndex(Settings.Parse(["--chatgpt", "--state-dir", home,
+            "--discover", "--allow-removed-secret-files"]));
+        Blocked(requireValue, "allowing file removal alone still requires an initial value");
+        File.WriteAllText(original, originalData);
+        File.WriteAllText(other, rotatedData);
+        requireValue.Refresh();
+        File.Delete(original);
+        check(Replay(requireValue) == both, "partial deletion works with nonempty discovery required");
+        File.Delete(other);
+        Blocked(requireValue, "retained history cannot satisfy a nonempty scan requirement");
+        File.WriteAllText(other, rotatedData);
+        check(Replay(requireValue) == both, "a nonempty scan recovers with history intact");
+        File.Delete(other);
+
+        var defaults = Settings.Parse(["--chatgpt", "--state-dir", home, "--discover",
+            "--allow-empty-secrets", "--allow-removed-secret-files"]);
+        var session = new SecretIndex(defaults);
+        File.WriteAllText(original, originalData);
+        session.Refresh();
+        File.Delete(original);
+        check(Replay(session) == """{"input":"[SECRET] fixture-new"}""",
+            "removing the only file preserves previously observed values in the current index");
+        check(Replay(new SecretIndex(defaults)) == """{"input":"fixture-old fixture-new"}""",
+            "a fresh index cannot restore values from a deleted file");
     }
 }

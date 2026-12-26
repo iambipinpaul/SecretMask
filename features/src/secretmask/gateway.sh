@@ -26,6 +26,11 @@ case "$mode" in
       false) ;;
       *) fail 'Unknown empty-store policy. Rebuild the container.' ;;
     esac
+    case "$(cat "$assets/allow-removed-secret-files")" in
+      true) options+=(--allow-removed-secret-files) ;;
+      false) ;;
+      *) fail 'Unknown file removal policy. Rebuild the container.' ;;
+    esac
     ;;
   *) fail 'Unknown gateway mode. Rebuild the container.' ;;
 esac
@@ -38,7 +43,7 @@ if [[ -n "$smart_keys" ]]; then
 fi
 waiting=false
 empty=false
-warning='No active secret values found. Live requests can reach the provider. Check any expected mounts before sending sensitive text.'
+warning='No active secret values found. Live requests can reach the provider. Previously loaded values stay masked until shutdown. Check any expected mounts before sending sensitive text.'
 blocked='Live forwarding blocked. Check required files, permissions and JSON in the .NET and Aspire stores.'
 if [[ "$allow_empty" == false ]]; then blocked+=' At least one usable value is required.'; fi
 health() {
