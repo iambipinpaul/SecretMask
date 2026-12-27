@@ -2,7 +2,7 @@
 
 SecretMask is a .NET 10 proxy for local development. It checks outgoing model text against values from your .NET and Aspire secret files. Your app keeps using the originals. A local Codex session can use the ChatGPT gateway with its existing sign-in. A separate API-key mode supports OpenAI and Anthropic.
 
-**[Private Dev Container Feature](features/README.md)** — Use the offline preview by default or [opt in to live masking with ChatGPT sign-in](features/README.md#use-live-mode). Includes SSH certificate setup for Bash and Zsh on Linux x64 and Arm64.
+[Follow a request and change a rule](CONTRIBUTING.md) · [Security limits](#limits-and-trust)
 
 | Mode | Address | Authentication |
 | --- | --- | --- |
@@ -21,13 +21,50 @@ Codex or Claude Code ──────► SecretMask on 127.0.0.1 ──► pro
 
 Suppose a log says `Login failed for pear-demo-4827`. The password appears only inside a connection string in the included example file. SecretMask recognizes it in the log and the OpenAI API receives `Login failed for [SECRET]`.
 
+## Offline quickstart
+
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and run these commands from the repository root. The projects use only the SDK and shared frameworks. You need loopback sockets, but no account, private packages, installed service or Codex client.
+
+```sh
+dotnet build src -c Release
+dotnet run --project tests -c Release
+```
+
+The console suite should finish with `checks passed. No provider contacted.` It creates temporary profiles, stores and TLS identities. See [Contributing](CONTRIBUTING.md) for the test map and restart check.
+
+### Try API-key mode offline
+
+Start a temporary listener using only the fictional [demo file](examples/demo.json). Keep both flags. If port 5278 is busy, choose an unused port with `--port` and change the example URL too. Wait for the preview startup message before sending anything.
+
+```sh
+dotnet src/bin/Release/net10.0/SecretMask.dll --file examples/demo.json --preview
+```
+
+In a second terminal on macOS or Linux, send the dummy password.
+
+```sh
+curl --noproxy '*' -sS http://127.0.0.1:5278/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{"input":"Login failed for pear-demo-4827"}'
+```
+
+In PowerShell use the following command.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:5278/v1/responses -ContentType application/json -Body '{"input":"Login failed for pear-demo-4827"}'
+```
+
+Expect `{"preview":true,"forwarded":false,"matches":1,"decision":"mask"}`. In preview mode the proxy returns a count and decision locally. Streaming Responses API clients such as Codex get a local status message. Other streaming clients may report a protocol error in preview. Stop the process with Ctrl+C.
+
 ## Run from source
 
-With the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) installed, open the repository root and build the local executable once.
+For the platform guides and remaining examples, build into `run/` once. A prebuilt framework-dependent archive needs the ASP.NET Core 10 runtime. From the extracted folder you can try `dotnet run/SecretMask.dll --file examples/demo.json --preview`.
 
 ```sh
 dotnet publish src -c Release -o run --no-self-contained -p:UseAppHost=false
 ```
+
+**[Private Dev Container Feature](features/README.md)** — Use the offline preview by default or [opt in to live masking with ChatGPT sign-in](features/README.md#use-live-mode). Includes SSH certificate setup for Bash and Zsh on Linux x64 and Arm64.
 
 ## Codex with ChatGPT sign-in
 
@@ -76,7 +113,9 @@ If a text-only prompt returns HTTP 422, check the reason in the response. Codex 
 
 To switch to live mode, repeat the platform install **without the preview flag**. That opts into all supported user secret stores. Check that health reports `preview: false` and use a fictional value to check a new session before trusting the connection. If you prefer to target only specific files, stop the service and run the installed DLL in the foreground with `--chatgpt --state-dir DIR --file PATH` instead.
 
-Live mode forwards the user authorization and any ChatGPT account ID to the first-party Codex backend only. Your workspace permissions and plan limits apply. The local key is stripped. Requests use `GET /v1/models` with an optional numeric `client_version`, `POST /v1/responses` and `POST /v1/responses/compact`. No fallback to an API-key endpoint occurs. A stopped proxy prevents calls using this gateway. To revert, restore your prior provider and launch settings, restart Codex, then stop or uninstall the service.
+Live mode forwards the user authorization and any ChatGPT account ID to the first-party Codex backend only. Your workspace permissions and plan limits apply. The gateway strips its own authentication header. Reusing the local key in the provider bearer returns 401. Including it in other headers selected for forwarding returns 422. Both stop locally. The active key also gets strict matching in request text, including tool output.
+
+Requests use `GET /v1/models` with an optional numeric `client_version`, `POST /v1/responses` and `POST /v1/responses/compact`. No fallback to an API-key endpoint occurs. A stopped proxy prevents calls using this gateway. To revert, restore your prior provider and launch settings, restart Codex, then stop or uninstall the service.
 
 ### Security and lifetime
 
@@ -157,33 +196,15 @@ Standard namespaces work automatically. If you changed Codex's V2 agent namespac
 
 Codex controls permissions. Keep the mode you need. In **Ask for approval**, you review prompts in Codex. In **Approve for me**, Codex can send a separate [automatic review](https://learn.chatgpt.com/docs/sandboxing/auto-review) request. In **Full access**, the gateway still filters routed model requests. It cannot restrict a shell command's own network traffic.
 
-For the recognized Codex 0.180 reviewer schema, SecretMask masks surrounding history and checks the planned action and decision format. If it would redact the action or change the decision schema, it returns a local 422. Check the proposed action manually or use a reference to the secret instead of its value. An invalid or unavailable reviewer cannot grant permission. This check depends on the reviewer message format and should be retested when upgrading Codex.
+In ChatGPT gateway mode, SecretMask checks for the Codex 0.180 approval markers in the last user message, the full set of decision fields, or a response format on the `codex-auto-review` model. A review can use another model. The model name alone also occurs in ordinary traffic.
+
+For a detected review, the last user message must end with exactly one marked action. Earlier user turns can contain old markers. SecretMask masks surrounding history but must preserve the action, its markers and the decision format.
+
+Strict reviews must declare a JSON schema with an object result. Codex 0.180.0 also sends a format with `strict: false` that requires only `outcome`. SecretMask accepts that setting only when the entire format matches the reviewed app-server schema. Extra markers in the same message, missing or renamed decision fields, unknown constraints and secret matches in protected parts stop the request locally with HTTP 422. For example, adding `"const":"allow"` would rule out denial even if the schema still listed both choices.
+
+Check a blocked action manually or use a reference to the secret instead of its value. SecretMask never grants permission. Retest after client upgrades. New [decision formats](CONTRIBUTING.md#change-one-rule) may need review, and a protocol that replaces all recognition signals could look like ordinary text.
 
 Short overlaps in recognized reasoning and verbosity choices are preserved at their protocol locations. An earlier model may first receive a request to summarize the thread during a model switch. The next turn uses the selected model. Switching models does not require a gateway restart.
-
-## Try API-key mode offline
-
-From the repository root, start the proxy with the included dummy file. If you have a prebuilt archive, you can skip the build step and run this command from the extracted SecretMask folder with the ASP.NET Core 10 runtime. No third-party packages, certificates or system-wide proxy changes are needed.
-
-```sh
-dotnet run/SecretMask.dll --file examples/demo.json --preview
-```
-
-In a second terminal on macOS or Linux, send the dummy password.
-
-```sh
-curl -sS http://127.0.0.1:5278/v1/responses \
-  -H 'Content-Type: application/json' \
-  -d '{"input":"Login failed for pear-demo-4827"}'
-```
-
-In PowerShell use the following command.
-
-```powershell
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:5278/v1/responses -ContentType application/json -Body '{"input":"Login failed for pear-demo-4827"}'
-```
-
-Expect `{"preview":true,"forwarded":false,"matches":1,"decision":"mask"}`. In preview mode the proxy returns a count and decision locally. Streaming Responses API clients such as Codex get a local status message. Other streaming clients may report a protocol error in preview. Stop the process with Ctrl+C.
 
 ## Choose which secrets to protect
 
@@ -269,28 +290,22 @@ Merge [examples/claude.json](examples/claude.json) into your user settings, or s
 
 ## Build and verify
 
-From the repository root with a .NET 10 SDK, run the following commands.
+Start with the [offline quickstart](#offline-quickstart) and the [contributor checks](CONTRIBUTING.md#verify-a-change). These cover the proxy with synthetic requests and a recording upstream. The optional app-server run below also checks how Codex itself sends requests.
 
-```sh
-dotnet build src -c Release
-dotnet run --project tests -c Release
-dotnet run --project src -c Release -- --file examples/demo.json --preview
-```
-
-Tests use temporary fake home directories, loopback HTTP and HTTPS, and a recording HTTP handler in place of live providers. The linked-directory test runs on Unix. On macOS, the installed login service and an isolated Codex CLI profile were tested in preview mode. Desktop sign-in with a real subscription, live provider requests and the Windows and Linux service managers remain unverified.
-
-After [building the Feature on Linux](features/README.md#build-and-release), run the offline workflow test on both executables with Git, the .NET SDK and the full Python 3.11+ standard library. Use `linux-arm64` on ARM64.
+After [building the Feature on Linux](features/README.md#build-and-release), run the offline workflow test on both executables with Git, the .NET SDK and the full Python 3.11+ standard library. Use `linux-arm64` on ARM64. Preview checks both Responses routes with valid reviews, changed schemas and duplicate actions. The [recording tests](CONTRIBUTING.md#verify-a-change) check what reaches the upstream transport.
 
 ```sh
 python3 -I scripts/test-codex-workflow.py features/src/secretmask/bin/linux-x64
 python3 -I scripts/test-codex-workflow.py features/src/secretmask/bin/linux-x64-aot
 ```
 
-For the optional app-server test, use a trusted Linux Dev Container with a standalone Codex executable at `/home/vscode/.local/bin/codex` or supply its absolute path as the second argument. The container image needs the `vscode` user, Bash, Python 3.11+, tar and a .NET 10 or 11 SDK. The runner copies the CLI into a disposable instance of the image with networking disabled. It mounts the source and test scripts read-only, creates temporary settings, uses synthetic credentials and runs harmless `printf` commands. It tests the bundled catalog with a simulated provider. It does not check live model availability or plan entitlements.
+For the optional app-server test, use a trusted Linux Dev Container with a standalone Codex executable at `/home/vscode/.local/bin/codex` or supply its absolute path as the second argument. The container image needs the `vscode` user, Bash, the full Python 3.11+ standard library including `http.client` and `ssl`, tar and a .NET 10 or 11 SDK. The runner copies the CLI into a disposable instance of the image with networking disabled. It mounts the source and test scripts read-only, creates temporary settings, uses synthetic credentials and runs harmless `printf` commands. It tests the bundled catalog with a simulated provider. It does not check live model availability or plan entitlements.
 
 ```sh
 bash scripts/codex-modes/run.sh "$CONTAINER_NAME"
 ```
+
+The [Linux x64 CI job](.github/workflows/features.yml) builds a [test image](scripts/codex-modes/Dockerfile) with full Python and checks the imports as `vscode`. The build uses only the Dockerfile. CI downloads the reviewed Codex 0.180.0 CLI, checks its release digest and stages it in a stopped container. The same runner then exercises the actual app-server with networking disabled. The local quickstart and `--restart-only` checks need neither Docker nor a CLI download.
 
 The [Codex tool compatibility workflow](.github/workflows/codex-tools.yml) compares the latest stable upstream source tree with the reviewed revision on pull requests, weekly and on manual runs. It flags added, removed and changed files for review, including changes unrelated to schemas. It never imports new exceptions. Inspect the tool definitions, replay the affected workflows and update the reviewed revision only after checking them.
 
