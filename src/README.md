@@ -27,3 +27,5 @@ curl --noproxy '*' -sS http://127.0.0.1:5278/v1/responses \
 Expect one match, a `mask` decision and `forwarded` set to `false`. Stop the preview with Ctrl+C.
 
 Run `secretmask --help` for options. Using `--discover` reads the current user's stores across all projects. Use `--file` for a narrower scope. SecretMask rejects `appsettings*.json` and can miss values that were never loaded or have been transformed.
+
+[Report a vulnerability privately](https://github.com/iambipinpaul/SecretMask/security/policy) · [MIT license](https://github.com/iambipinpaul/SecretMask/blob/main/LICENSE)

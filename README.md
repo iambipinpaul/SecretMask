@@ -4,7 +4,7 @@ SecretMask is a local proxy that masks or blocks known secrets in text sent to A
 
 Only requests routed through SecretMask are checked. You can also supply a trusted JSON file from another stack. SecretMask doesn't automatically discover `.env` files or other frameworks' secret stores.
 
-[Try it offline](#offline-quickstart) · [Choose secret sources](#choose-which-secrets-to-protect) · [Change a rule](CONTRIBUTING.md) · [Security limits](#limits-and-trust)
+[Try it offline](#offline-quickstart) · [Choose secret sources](#choose-which-secrets-to-protect) · [Change a rule](CONTRIBUTING.md) · [Security limits](#limits-and-trust) · [Report a vulnerability](SECURITY.md) · [MIT license](LICENSE)
 
 | Mode | Address | Live authentication |
 | --- | --- | --- |
