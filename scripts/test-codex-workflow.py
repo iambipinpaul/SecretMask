@@ -1,4 +1,4 @@
-"""Offline Linux integration checks using a self-contained SecretMask binary.
+"""Offline Linux and macOS integration checks using a self-contained SecretMask binary.
 
 Usage: python3 scripts/test-codex-workflow.py /path/to/linux-arm64
 Requires Git, a .NET SDK, and Python 3.11+. All stores, TLS files and repo
@@ -78,9 +78,10 @@ def actions(repo, env):
 
 
 def check(binary, root):
-    env = dict(HOME=str(root), PATH=os.environ["PATH"], LANG="C.UTF-8",
+    env = dict(HOME=str(root), TMPDIR=str(root), PATH=os.environ["PATH"], LANG="C.UTF-8",
                GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0",
                DOTNET_CLI_HOME=str(root), DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1",
+               DOTNET_GENERATE_ASPNET_CERTIFICATE="false", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="true",
                DOTNET_BUNDLE_EXTRACT_BASE_DIR=str(root / "runtime"),
                HTTP_PROXY="http://127.0.0.1:9", HTTPS_PROXY="http://127.0.0.1:9", NO_PROXY="127.0.0.1")
     repo = root / "fixture"
@@ -160,6 +161,33 @@ def check(binary, root):
                             raw.replace(agent, "amsg_" + CANARY), raw.replace("amsg_", "amsg_[SECRET]")):
                     assert post(None, route, bad)[0] == 422
             print("PASS  multi-agent replay, escaped arguments, nested IDs and blocked invalid history")
+
+            action = json.dumps({"command": ["printf", "ok"], "tool": "exec_command"})
+            parts = [CANARY, "Planned action JSON:", action, ">>> APPROVAL REQUEST END"]
+            decision = {"outcome": {"enum": ["allow", "deny"]}, "risk_level": {}, "user_authorization": {}}
+            review = json.dumps({"model": "codex-auto-review", "input": [{"role": "user", "content": [
+                {"type": "input_text", "text": part} for part in parts]}],
+                "text": {"format": {"name": "codex_output_schema", "schema": {"properties": decision}}}})
+            restricted = json.loads(review)
+            restricted["text"]["format"]["schema"]["properties"]["outcome"]["const"] = "allow"
+            strict = json.loads(review)
+            strict_format = strict["text"]["format"]
+            strict_format.update(type="json_schema", strict=True)
+            strict_format["schema"].update(type="object", required=list(decision), additionalProperties=False)
+            typed = json.dumps(strict)
+            del strict_format["schema"]["type"]
+            ambiguous = json.loads(review)
+            content = ambiguous["input"][0]["content"]
+            content.extend(content[-3:])
+            for route in ("/v1/responses", "/v1/responses/compact"):
+                for valid in (review, typed):
+                    status, data = post(None, route, valid)
+                    assert status == 200 and data["matches"] == 1 and not data["forwarded"]
+                for changed in (review.replace("risk_level", "risk"), json.dumps(restricted),
+                                json.dumps(strict), json.dumps(ambiguous)):
+                    status, data = post(None, route, changed)
+                    assert status == 422 and "Nothing forwarded." in data["error"]["message"]
+            print("PASS  automatic review and local rejection of changed schemas and duplicate actions on both routes")
 
             wait = {"type": "function_call", "name": "wait", "call_id": "call_job",
                     "arguments": json.dumps({"cell_id": "job", "yield_time_ms": 18000})}
