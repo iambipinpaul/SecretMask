@@ -1,4 +1,4 @@
-"""Exercise the real Codex app-server protocol inside an offline disposable container."""
+"""Exercise Codex in an offline container, or just the mock gateway with --restart-only."""
 from contextlib import contextmanager
 from http.client import HTTPSConnection
 import json
@@ -8,12 +8,19 @@ import shlex
 import signal
 import ssl
 import subprocess
+import sys
 import tempfile
 import time
 
-if (not __debug__ or not Path("/.dockerenv").exists() or
-        any(p.parent.name != "lo" and int(p.read_text(), 16) & 1 for p in Path("/sys/class/net").glob("*/flags"))):
-    raise SystemExit("Run only in a disposable Docker container with --network none and checks enabled.")
+if not __debug__:
+    raise SystemExit("Run with Python assertions enabled.")
+if sys.argv[1:] not in ([], ["--restart-only"]):
+    raise SystemExit("Usage: check.py [--restart-only]")
+restart_only = sys.argv[1:] == ["--restart-only"]
+if not restart_only:
+    if (not Path("/.dockerenv").exists() or
+            any(p.parent.name != "lo" and int(p.read_text(), 16) & 1 for p in Path("/sys/class/net").glob("*/flags"))):
+        raise SystemExit("Run Codex only in a disposable Docker container with --network none.")
 
 
 def write_fixture(*extra):
@@ -171,24 +178,30 @@ def offline_gateway(env, major):
             gateway.terminate()
 
 
+def attempt_counts():
+    # Unlike per-turn observations, keep failures and duplicate sends across
+    # the entire run, including overlapping parent and child requests.
+    counts = Path("attempts").read_text().splitlines()
+    assert counts and all(count in ("0", "1", "catalog 1") for count in counts), "Failed or repeated upstream attempt"
+    return [int(count) for count in counts if count != "catalog 1"], counts.count("catalog 1")
+
+
 def check_restart(env, major):
     # Reuse the first process's TLS identity, session and exact provider-issued
     # message. Never send a second spawn event to prime the restarted gateway.
     parent = "0195a6ce-12d7-7bc3-8151-4191804adabe"
     child = "0195a6ce-12d7-7bc3-8151-4191804adabf"
-    write_fixture("root")
-    Path("case").write_text("threads\nspawn")
+    write_fixture("root", parent[:4])
+    Path("case").write_text("threads\nspawn\nrestart")
     Path("observed").write_text("")
-    tls = ssl.create_default_context(cafile="identity/ca.crt")
-    headers = {"X-SecretMask-Key": "Bearer " + Path("identity/gateway.key").read_text().strip(),
-               "Authorization": "Bearer synthetic-only", "Content-Type": "application/json",
-               "ChatGPT-Account-ID": "894c4dda-e4b6-4204-9374-d859d7468768", "Session-ID": parent}
+    Path("attempts").write_text("")
+    Path("aliases").write_text("")
 
-    def post(url, item, reviewer=False):
+    def post(url, item, reviewer=False, **options):
         route = {"Thread-ID": child, "X-Codex-Parent-Thread-ID": parent} if reviewer else {"Thread-ID": parent}
         conn = HTTPSConnection(url.removeprefix("https://"), context=tls, timeout=10)
         try:
-            body = json.dumps({"stream": True, "prompt_cache_key": parent, "input": [item]})
+            body = json.dumps({"stream": True, "prompt_cache_key": parent, "input": [item], **options})
             conn.request("POST", "/v1/responses", body, headers | route)
             response = conn.getresponse()
             return response.status, response.read().decode()
@@ -196,6 +209,20 @@ def check_restart(env, major):
             conn.close()
 
     with offline_gateway(env, major) as url:
+        # The first gateway creates the identity. Keep trusting that same CA after restart.
+        tls = ssl.create_default_context(cafile="identity/ca.crt")
+        headers = {"X-SecretMask-Key": "Bearer " + Path("identity/gateway.key").read_text().strip(),
+                   "Authorization": "Bearer synthetic-only", "Content-Type": "application/json",
+                   "ChatGPT-Account-ID": "894c4dda-e4b6-4204-9374-d859d7468768", "Session-ID": parent}
+        # Discovery falls back to the bundled catalog. Only the first version matches a fixture secret.
+        for version in ("0.180.0", "0.181.0"):
+            conn = HTTPSConnection(url.removeprefix("https://"), context=tls, timeout=10)
+            try:
+                conn.request("GET", f"/v1/models?client_version={version}",
+                             headers=headers | {"X-Private-Note": "test-canary-79031"})
+                assert conn.getresponse().status == 403
+            finally:
+                conn.close()
         status, stream = post(url, {"role": "user", "content": "Review test-canary-79031"})
         assert status == 200
         events = (json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: "))
@@ -210,19 +237,49 @@ def check_restart(env, major):
     with offline_gateway(env, major) as url:
         assert post(url, message, reviewer=True)[0] == 200, "verified reviewer handoff lost on restart"
         message["content"][1]["encrypted_content"] = payload[:-1] + "y"
-        assert post(url, message, reviewer=True)[0] == 422
-    assert Path("observed").read_text().splitlines() == ["child-received", "child-received", "local-422"]
+        status, error = post(url, message, reviewer=True)
+        assert status == 422 and json.loads(error)["error"]["type"] == "local_filter"
+        assert "test-canary-79031" not in error and "180" not in error and headers["X-SecretMask-Key"].split()[1] not in error
+        # Exercise the app-server mock's review comparison even without a CLI.
+        # A reviewer has a separate thread and uses the main turn's cache key.
+        model = "gpt-6.2-sol"
+        Path("case").write_text(f"0\nallow\n{model}")
+        prompt = "Print MODE_OK_AA for automation auto test-canary-79031"
+        assert post(url, {"role": "user", "content": prompt}, model=model)[0] == 200
+        action = json.dumps({"command": ["/bin/bash", "-lc", "printf MODE_OK_AA"]})
+        parts = ["test-canary-79031", "Planned action JSON:", action, ">>> APPROVAL REQUEST END"]
+        user = {"role": "user", "content": [{"type": "input_text", "text": part} for part in parts]}
+        fields = {"outcome": {"enum": ["allow", "deny"]}, "risk_level": {}, "user_authorization": {}}
+        schema = {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
+        text = {"format": {"name": "codex_output_schema", "type": "json_schema", "strict": True, "schema": schema}}
+        assert post(url, user, reviewer=True, model=model, text=text)[0] == 200, "valid reviewer lost its parent cache alias"
+        del schema["type"]
+        assert post(url, user, reviewer=True, model=model, text=text)[0] == 422
+    assert Path("observed").read_text().splitlines() == [
+        "child-received", "child-received", "local-422", "start True True", "review True True", "local-422"]
+    posts, catalogs = attempt_counts()
+    assert catalogs == 2, "Expected one send for each catalog request"
+    assert posts == [1, 1, 1, 0, 1, 1, 0], "Unexpected send count for handoff, replay or approval"
+    # Compare fingerprints of the outgoing session and thread across both processes.
+    spawn, delivery, replay = [line.split() for line in Path("aliases").read_text().splitlines()]
+    assert spawn[0] == spawn[1] == delivery[0] != delivery[1], "Lost parent or child identity"
+    assert delivery == replay, "Changed cache routing after restart"
     print("PASS reviewer replay across process restart, masked canary and rejected altered handoff")
+    print("PASS shared parent cache alias on automatic review and no send for missing strict type")
 
 
 def main():
     os.umask(0o077)
+    source = Path(__file__).resolve().parents[2] / "src" if restart_only else Path("/source")
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
         os.chdir(home)
-        env = dict(HOME=tmp, CODEX_HOME=tmp, PATH=os.environ["PATH"], LANG="C.UTF-8",
-                   DOTNET_CLI_HOME=tmp, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1")
-        for src in Path("/source").glob("*.cs"):
+        env = dict(HOME=tmp, CODEX_HOME=tmp, TMPDIR=tmp, PATH=os.environ["PATH"], LANG="C.UTF-8",
+                   DOTNET_CLI_HOME=tmp, DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_NOLOGO="1",
+                   DOTNET_GENERATE_ASPNET_CERTIFICATE="false", DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE="true")
+        if restart_only:
+            Path("global.json").write_bytes((source.parent / "global.json").read_bytes())
+        for src in source.glob("*.cs"):
             Path(src.name).write_bytes(src.read_bytes())
         Path("OfflineProvider.cs").write_bytes(Path(__file__).with_name("OfflineProvider.cs").read_bytes())
         major = subprocess.check_output(["dotnet", "--version"], env=env, text=True).split(".")[0]
@@ -232,6 +289,9 @@ def main():
             <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
             <EnableDefaultContentItems>false</EnableDefaultContentItems></PropertyGroup></Project>""")
         subprocess.run(["dotnet", "build", "--disable-build-servers", "--configfile", "NuGet.Config", "-v:q"], env=env, check=True)
+        if restart_only:
+            check_restart(env, major)
+            return
         write_fixture()
         with offline_gateway(env, major) as address:
             Path("work").mkdir()
@@ -256,6 +316,7 @@ ChatGPT-Account-ID="894c4dda-e4b6-4204-9374-d859d7468768"
                     exercise(proc, home)
                 finally:
                     proc.terminate()
+        attempt_counts()
         check_restart(env, major)
 
 

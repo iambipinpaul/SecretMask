@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -7,8 +8,21 @@ using SecretMask;
 // No provider client or credentials. The only command ever emitted is a fixed printf.
 sealed class OfflineProvider : HttpMessageHandler
 {
-    string? cacheAlias;
-    static readonly AsyncLocal<JsonElement> Incoming = new();
+    // Only the scripted restart requests have a fixed set of outgoing headers.
+    static readonly bool Restart = File.Exists("case") && File.ReadAllLines("case") is ["threads", "spawn", "restart"];
+    (string Original, string Alias)? cacheKey;
+    sealed class Exchange(JsonElement body, string? catalogQuery = null)
+    {
+        public JsonElement Body => body;
+        public string? CatalogQuery => catalogQuery;
+        public int Attempts;
+    }
+    static readonly AsyncLocal<Exchange?> Incoming = new();
+    static readonly Lock Records = new();
+    static void Record(string path, string line)
+    {
+        lock (Records) File.AppendAllText(path, line + "\n");
+    }
     static readonly Settings Fixture = new(["fixture.json"], false, 0, false, false, false, "identity",
         SmartKeys: SmartMatching.ParseKeys("Display:Mode"));
 
@@ -30,11 +44,23 @@ sealed class OfflineProvider : HttpMessageHandler
                 // not map to a wire literal with the same spelling.
                 ctx.Request.EnableBuffering();
                 using var doc = await JsonDocument.ParseAsync(ctx.Request.Body);
-                Incoming.Value = doc.RootElement;
+                var exchange = new Exchange(doc.RootElement);
+                Incoming.Value = exchange;
                 ctx.Request.Body.Position = 0;
-                await proxy.Handle(ctx);
-                if (ctx.Response.StatusCode == 422)
-                    File.AppendAllText("observed", "local-422\n");
+                try { await proxy.Handle(ctx); }
+                finally
+                {
+                    Record("attempts", exchange.Attempts.ToString());
+                    if (ctx.Response.StatusCode == 422)
+                        Record("observed", exchange.Attempts == 0 ? "local-422" : "forwarded-422");
+                }
+            }
+            else if (ctx.Request.Method == "GET" && ctx.Request.Path.Value == "/v1/models")
+            {
+                var exchange = new Exchange(default, ctx.Request.QueryString.ToString());
+                Incoming.Value = exchange;
+                try { await proxy.Handle(ctx); }
+                finally { Record("attempts", $"catalog {exchange.Attempts}"); }
             }
             else await proxy.Handle(ctx);
         });
@@ -45,15 +71,49 @@ sealed class OfflineProvider : HttpMessageHandler
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken token)
     {
-        if (req.Method == HttpMethod.Get) return new(HttpStatusCode.Forbidden); // use the bundled catalog
+        // Count even a wrong method, a malformed request or a failed retry.
+        var exchange = Incoming.Value;
+        if (exchange != null) Interlocked.Increment(ref exchange.Attempts);
+        bool accepted = false;
+        try
+        {
+            if (exchange == null || req.Headers.Authorization?.ToString() != "Bearer synthetic-only" ||
+                !req.Headers.TryGetValues("ChatGPT-Account-ID", out var accounts) ||
+                accounts.Single() != "894c4dda-e4b6-4204-9374-d859d7468768" ||
+                req.Headers.Contains(GatewayState.Header) || req.Headers.ToString().Contains("test-canary-79031"))
+                return new(HttpStatusCode.BadRequest);
+            if (exchange.CatalogQuery is { } query)
+            {
+                // The synthetic store always contains 180. Other versions must round-trip exactly.
+                string expected = query.Contains("180") ? "" : query;
+                // On restart, only bearer and account survive. Session-ID contains 180.
+                accepted = req.Method == HttpMethod.Get && req.Content == null && (!Restart || req.Headers.Count() == 2) &&
+                    req.RequestUri!.AbsoluteUri == "https://chatgpt.com/backend-api/codex/models" + expected;
+                return new(accepted ? HttpStatusCode.Forbidden : HttpStatusCode.BadRequest); // use the bundled catalog
+            }
+            if (req.Method != HttpMethod.Post || req.RequestUri!.AbsoluteUri != "https://chatgpt.com/backend-api/codex/responses")
+                return new(HttpStatusCode.BadRequest);
+            var response = await Respond(exchange.Body, req, token);
+            accepted = response.IsSuccessStatusCode;
+            return response;
+        }
+        finally
+        {
+            if (!accepted) Record("attempts", "failed");
+        }
+    }
+
+    async Task<HttpResponseMessage> Respond(JsonElement original, HttpRequestMessage req, CancellationToken token)
+    {
         string body = await req.Content!.ReadAsStringAsync(token);
+        if (body.Contains("test-canary-79031")) return new(HttpStatusCode.BadRequest);
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
         var input = root.GetProperty("input").EnumerateArray().ToArray();
         var scenario = File.ReadAllLines("case");
         if (scenario[0] == "threads")
         {
-            string? local = Incoming.Value.GetProperty("prompt_cache_key").GetString();
+            string? local = original.GetProperty("prompt_cache_key").GetString();
             string? key = root.GetProperty("prompt_cache_key").GetString();
             string thread = req.Headers.GetValues("Thread-ID").Single();
             string session = req.Headers.GetValues("Session-ID").Single();
@@ -61,6 +121,19 @@ sealed class OfflineProvider : HttpMessageHandler
                 (scenario[1] == "spawn" && (key == local || body.Contains(local!) ||
                 (thread != session && req.Headers.GetValues("X-Codex-Parent-Thread-ID").Single() != session))))
                 throw new InvalidOperationException("Inconsistent parent or child cache routing.");
+            if (Restart)
+            {
+                if (req.Headers.Count() != (thread == session ? 4 : 5) ||
+                    !Guid.TryParseExact(thread, "D", out _) || !Guid.TryParseExact(session, "D", out _) ||
+                    thread.Contains("180") || session.Contains("180"))
+                    return new(HttpStatusCode.BadRequest);
+                static string Fingerprint(string id) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)));
+                Record("aliases", $"{Fingerprint(session)} {Fingerprint(thread)}");
+                // Only the canary and the routing key may change on either side of the restart.
+                var expected = JsonNode.Parse(original.GetRawText().Replace("test-canary-79031", "[SECRET]"))!;
+                expected["prompt_cache_key"] = session;
+                if (!JsonNode.DeepEquals(expected, JsonNode.Parse(body))) return new(HttpStatusCode.BadRequest);
+            }
             return await ThreadResponse(input, body, scenario[1], token);
         }
         int turn = int.Parse(scenario[0]);
@@ -72,23 +145,20 @@ sealed class OfflineProvider : HttpMessageHandler
         bool compact = !review && (!root.TryGetProperty("tools", out var tools) || tools.GetArrayLength() == 0) &&
             input[^1].ToString().Contains("checkpoint", StringComparison.OrdinalIgnoreCase) && !body.Contains(marker);
         bool result = input[^1].TryGetProperty("output", out var output);
-        bool clean = req.RequestUri!.AbsoluteUri == "https://chatgpt.com/backend-api/codex/responses" &&
-            req.Headers.Authorization?.Parameter == "synthetic-only" && !req.Headers.Contains(GatewayState.Header) &&
-            req.Headers.GetValues("ChatGPT-Account-ID").Single() == "894c4dda-e4b6-4204-9374-d859d7468768" &&
-            !body.Contains("test-canary-79031") && !req.Headers.ToString().Contains("test-canary-79031") &&
-            body.Contains("[SECRET]") && !body.Contains("call_[SECRET]") && !body.Contains("rs_[SECRET]");
+        bool clean = body.Contains("[SECRET]") && !body.Contains("call_[SECRET]") && !body.Contains("rs_[SECRET]");
         // The synthetic store contains the first four characters of this
         // Codex-generated thread ID. Exercise the real wire shape on each turn.
         if (!review && !compact)
         {
-            string local = Incoming.Value.GetProperty("prompt_cache_key").GetString()!;
+            string local = original.GetProperty("prompt_cache_key").GetString()!;
             string? sent = root.TryGetProperty("prompt_cache_key", out var sentKey) ? sentKey.GetString() : null;
-            cacheAlias ??= sent;
-            if (sent == null || sent != cacheAlias || !Guid.TryParseExact(sent, "D", out _) ||
+            if (sent == null || !Guid.TryParseExact(sent, "D", out _) ||
+                (cacheKey is { } previous && previous != (local, sent)) ||
                 sent.Contains(local[..4]) || body.Contains(local) || req.Headers.ToString().Contains(local) ||
                 !req.Headers.TryGetValues("Thread-ID", out var ids) || ids.Single() != sent ||
                 !req.Headers.TryGetValues("Session-ID", out var sessions) || sessions.Single() != sent)
                 throw new InvalidOperationException($"Lost cache routing on turn {turn}.");
+            cacheKey ??= (local, sent);
         }
         // Persistent effort can append a developer note after the current prompt.
         if (!compact && !review && !result)
@@ -99,21 +169,20 @@ sealed class OfflineProvider : HttpMessageHandler
             if (!matches) Console.Error.WriteLine($"Missing masked user prompt on turn {turn}.");
             clean &= matches;
         }
-        var original = Incoming.Value;
         bool Unchanged(string key) => root.TryGetProperty(key, out var after)
             ? original.TryGetProperty(key, out var before) && JsonElement.DeepEquals(before, after)
             : !original.TryGetProperty(key, out _);
         bool exact = Unchanged("reasoning") && Unchanged("model") && Unchanged("text") &&
             (compact ? root.GetProperty("model").GetString() == scenario[4] :
-             review ? SameAction(original, root, command) && SameChatGptReview(original, root) &&
+             review ? SameAction(original, root, command) && SameChatGptReview(original, root, req) &&
                 !text.ToString().Contains("[SECRET]") :
              root.GetProperty("model").GetString() == scenario[2] &&
                 (!result || input[^1].GetProperty("call_id").GetString() == reference));
         string category = compact ? "compact" : review ? "review" : !result ? "start" :
             output.ToString().Contains(marker) ? "executed" : "stopped";
-        File.AppendAllText("observed", $"{category} {clean} {exact}\n");
+        Record("observed", $"{category} {clean} {exact}");
         if (!exact)
-            Console.Error.WriteLine($"Unexpected turn {turn} for {scenario[2]} {scenario[3]}, got {root.GetProperty("model")} {root.GetProperty("reasoning")}, marker={body.Contains(marker)}.");
+            Console.Error.WriteLine($"Unexpected request on turn {turn}.");
         if (!clean || !exact) return new(HttpStatusCode.BadRequest);
         object item;
         if (!compact && !review && !result)
@@ -140,11 +209,10 @@ sealed class OfflineProvider : HttpMessageHandler
     async Task<HttpResponseMessage> ThreadResponse(JsonElement[] input, string body, string step, CancellationToken ct)
     {
         string envelope = new string('x', 128) + "180" + new string('z', 121);
-        if (body.Contains("test-canary-79031")) return new(HttpStatusCode.BadRequest);
         if (step == "legacy")
         {
             static bool Reply(JsonElement i) => i.TryGetProperty("type", out var type) && type.ValueEquals("agent_message");
-            var incoming = Incoming.Value.GetProperty("input").EnumerateArray().Where(Reply).ToArray();
+            var incoming = Incoming.Value!.Body.GetProperty("input").EnumerateArray().Where(Reply).ToArray();
             var sent = input.Where(Reply).ToArray();
             if (incoming.Length != 9 || incoming.Any(x => x.GetProperty("content").GetArrayLength() != 2) ||
                 sent.Length != 9 || sent.Any(x => x.GetProperty("content").GetArrayLength() != 1 ||
@@ -161,7 +229,7 @@ sealed class OfflineProvider : HttpMessageHandler
                 !message.GetProperty("content")[0].GetProperty("text").GetString()!
                     .Contains("Task name: /root/review\nSender: /root\n"))
                 return new(HttpStatusCode.BadRequest);
-            File.AppendAllText("observed", "child-received\n");
+            Record("observed", "child-received");
             child.TrySetResult();
         }
         else
@@ -181,7 +249,7 @@ sealed class OfflineProvider : HttpMessageHandler
                     name = "spawn_agent", @namespace = "collaboration", call_id = "call_" + Guid.NewGuid().ToString("N"),
                     arguments = JsonSerializer.Serialize(new { task_name = "review", message = envelope, fork_turns = "none" }),
                     status = "completed" });
-            File.AppendAllText("observed", step + "\n");
+            Record("observed", step);
         }
         return Events(new { type = "message", id = "msg_" + Guid.NewGuid().ToString("N"), role = "assistant",
             status = "completed", content = new[] { new { type = "output_text", text = "fixture complete", annotations = Array.Empty<object>() } } });
@@ -203,15 +271,19 @@ sealed class OfflineProvider : HttpMessageHandler
     // The fake provider uses API-key auth, which can choose another reviewer.
     // Recheck the same request locally with the ChatGPT model and compare the
     // entire filtered payload without sending a second approval request.
-    static bool SameChatGptReview(JsonElement before, JsonElement after)
+    bool SameChatGptReview(JsonElement before, JsonElement after, HttpRequestMessage request)
     {
+        // Use the independently recorded parent turn, never learn an alias from this review.
+        if (cacheKey is { } parent && before.TryGetProperty("prompt_cache_key", out var key) &&
+            key.ValueEquals(parent.Original) && (!request.Headers.TryGetValues("Session-ID", out var sessions) ||
+            sessions.Single() != parent.Alias)) return false;
         const string reviewer = "codex-auto-review";
         var replay = JsonNode.Parse(before.GetRawText())!.AsObject();
         var expected = JsonNode.Parse(after.GetRawText())!.AsObject();
         replay["model"] = reviewer;
         expected["model"] = reviewer;
         var filter = new SecretIndex(Fixture).Refresh();
-        var result = filter.Filter(JsonSerializer.SerializeToUtf8Bytes(replay), codex: true);
+        var result = filter.Filter(JsonSerializer.SerializeToUtf8Bytes(replay), codex: true, cacheKey: cacheKey);
         return JsonNode.DeepEquals(JsonNode.Parse(result.Body), expected);
     }
 

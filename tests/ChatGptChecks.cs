@@ -78,9 +78,19 @@ internal static class ChatGptChecks
             "--allow-empty-secrets", "--allow-removed-secret-files", "--smart-keys", "Display:Mode"]) with { Port = 0 };
         var smart = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file,
             "--smart-keys", "Display:Mode"]) with { Port = 0 };
+        var valueLimit = settings with { Files = [Path.Combine(home, "value-limit.json")] };
+        var characterLimit = settings with { Files = [Path.Combine(home, "character-limit.json")] };
         foreach (var scenario in new[] { settings with { Preview = true }, settings, removable, empty, live, smart,
-            settings with { Block = true } })
+            settings with { Block = true }, valueLimit, characterLimit })
         {
+            // Two individually valid scans reach exactly 16,384 values or 4,194,304 characters.
+            // Shared prefixes keep the search index small even for the 1,024-character terms.
+            int half = scenario == valueLimit ? 8_192 : 2_048;
+            string Term(int n) => n.ToString("x4").PadLeft(scenario == valueLimit ? 8 : 1_024, 'v');
+            void WriteHalf(int start) => File.WriteAllText(scenario.Files[0],
+                JsonSerializer.Serialize(Enumerable.Range(start, half).Select(Term)));
+            if (scenario == valueLimit || scenario == characterLimit) WriteHalf(0);
+
             var transport = new ChatTransport();
             using var upstream = new HttpClient(transport);
             bool preview = scenario.Preview;
@@ -106,7 +116,17 @@ internal static class ChatGptChecks
                 req.Headers.Add("ChatGPT-Account-ID", Account);
                 req.Headers.Add("X-Private-Note", "do-not-forward");
                 edit?.Invoke(req);
-                return await local.SendAsync(req);
+                int before = transport.Calls;
+                var reply = await local.SendAsync(req);
+                if (!preview && reply.IsSuccessStatusCode && transport.Calls != before + 1)
+                    throw new Exception("Expected exactly one fresh upstream call for a successful ChatGPT request.");
+                if (transport.Calls != before &&
+                    (transport.Calls != before + 1 || transport.Method != req.Method ||
+                    (body != null && transport.Target != Origin + path[3..]) || transport.Auth != "Bearer synthetic-chatgpt" ||
+                    transport.AccountId != Account || transport.Headers.Contains(key) || transport.Headers.Contains("do-not-forward") ||
+                    transport.Headers.Contains(GatewayState.Header, StringComparison.OrdinalIgnoreCase)))
+                    throw new Exception("Unexpected ChatGPT route or credentials.");
+                return reply;
             }
 
             async Task Deny(string name, string path = Responses, string? body = ToolOutput,
@@ -117,7 +137,29 @@ internal static class ChatGptChecks
                 var text = await reply.Content.ReadAsStringAsync();
                 var code = (int)reply.StatusCode;
                 check((status.HasValue ? code == status : code is >= 400 and < 500) && before == transport.Calls &&
-                    !text.Contains(Secret) && !text.Contains(key), "ChatGPT rejects " + name + " locally");
+                    (code != 422 || text.Contains("Nothing forwarded.")) && !text.Contains(Secret) && !text.Contains(key),
+                    "ChatGPT rejects " + name + " locally");
+            }
+
+            if (scenario == valueLimit || scenario == characterLimit)
+            {
+                string limit = scenario == valueLimit ? "value count" : "character count";
+                var history = JsonSerializer.Serialize(new { input = Term(0) + " " + Term(2 * half - 1) });
+                async Task Masked(string stage)
+                {
+                    using var reply = await Call(Responses, history);
+                    check(reply.StatusCode == HttpStatusCode.OK && transport.Body == """{"input":"[SECRET] [SECRET]"}""",
+                        $"retained {limit} {stage} masks both generations");
+                }
+
+                WriteHalf(half);
+                await Masked("at the limit");
+                File.WriteAllText(scenario.Files[0], """["Q"]""");
+                await Deny($"retained {limit} over the limit by one", body: history, status: 503);
+                File.WriteAllText(scenario.Files[0], JsonSerializer.Serialize(new[] { Term(0) }));
+                await Masked("after recovery");
+                await app.StopAsync();
+                continue;
             }
 
             const string timedCall = """
@@ -133,6 +175,7 @@ internal static class ChatGptChecks
                 File.WriteAllText(file, """{"Pin":180}""");
                 await Deny("a timer collision alone in block mode", body: timedCall, status: 403);
                 await Deny("an agent timeout in block mode", body: agentWait, status: 403);
+                await Deny("gateway key in block mode", body: ToolOutput.Replace(Secret, key), status: 403);
                 await app.StopAsync();
                 continue;
             }
@@ -217,16 +260,34 @@ internal static class ChatGptChecks
                         items[4].GetProperty("input").ValueEquals("echo [SECRET]matic"),
                         "protocol, smart prose and strict tools coexist on " + path);
                 }
-                await Deny("smart word in proposed command", body: """
+                const string smartReview = """
                     {"model":"codex-auto-review","input":[{"role":"user","content":[
                       {"type":"input_text","text":"Planned action JSON:"},
                       {"type":"input_text","text":"{\"command\":[\"echo\",\"automatic\"]}"},
                       {"type":"input_text","text":">>> APPROVAL REQUEST END"}]}],
                       "text":{"format":{"name":"codex_output_schema","schema":{"properties":{
                       "outcome":{},"risk_level":{},"user_authorization":{}}}}}}
-                    """, status: 422);
+                    """;
+                await Deny("smart word in proposed command", body: smartReview, status: 422);
+                var validReview = smartReview.Replace("\"outcome\":{}", "\"outcome\":{\"enum\":[\"allow\",\"deny\"]}");
+                await Deny("strict action check despite smart prose", body: validReview, status: 422);
+                using (var reply = await Call(Responses, validReview.Replace("automatic", "ok")))
+                    check(reply.IsSuccessStatusCode && transport.Body == validReview.Replace("automatic", "ok"),
+                        "the same smart review accepts an unchanged safe command");
                 await Deny("unknown ID despite smart matching", body:
                     """{"input":[{"type":"agent_message","id":"automatic"}]}""", status: 422);
+                // A failed rebuild must neither serve a stale filter nor commit a partial promotion.
+                File.WriteAllText(file, JsonSerializer.Serialize(new
+                {
+                    Password = "auto", Values = Enumerable.Range(0, 16_385).Select(i => $"fictional-{i}")
+                }));
+                await Deny("oversized retained index", status: 503);
+                File.WriteAllText(file, """{"Display:Mode":"auto","Password":"fixture-new"}""");
+                int before = transport.Calls;
+                using (var recovered = await Call(Responses, """{"input":"automatic auto 1438 test-only-pear fixture-new"}"""))
+                    check(recovered.StatusCode == HttpStatusCode.OK && transport.Calls == before + 1 &&
+                        transport.Body == """{"input":"automatic [SECRET] [SECRET] [SECRET] [SECRET]"}""",
+                        "a valid scan recovers with the last successful strict and smart history");
                 File.WriteAllText(file, """{"Display:Mode":"auto","Password":"auto"}""");
                 using var promoted = await Call(Responses, """{"input":"automatic auto"}""");
                 check(promoted.IsSuccessStatusCode && transport.Body == """{"input":"[SECRET]matic [SECRET]"}""",
@@ -403,9 +464,13 @@ internal static class ChatGptChecks
                     input[0].GetProperty("content")[0].GetProperty("text").GetString() == "[SECRET] [SECRET] [SECRET]" &&
                     input[1].GetProperty("output").GetString() == "[SECRET] [SECRET]",
                     "Codex preserves protocol fields, omits matching metadata and still masks short secrets in prompts and results");
-                using var catalog = await Call(Models, null);
+                using var catalog = await Call(Models, null, r =>
+                    r.Headers.Add("Session-ID", "0195a6ce-12d7-7bc3-8151-4191804adabe"));
                 check(catalog.IsSuccessStatusCode && transport.Target == Origin + "/models",
                     "model discovery drops a matching optional version query");
+                check(transport.HeaderCount == 2 && !transport.Headers.Contains("Session-ID", StringComparison.OrdinalIgnoreCase) &&
+                    !transport.Headers.Contains("180") && transport.Body.Length == 0,
+                    "model discovery forwards only the account and bearer when the session ID matches a secret");
                 using var optional = await Call(Responses,
                     """{"input":"hi","client_metadata":{"turn":"omit"},"prompt_cache_key":"180"}""");
                 check(optional.IsSuccessStatusCode && transport.Body == """{"input":"hi","client_metadata":{}}""",
@@ -504,13 +569,14 @@ internal static class ChatGptChecks
                 await Deny("malformed custom result UUID", body: followUp.Replace(resultId, resultId[..^1]), status: 422);
                 await Deny("non-hex call reference", body: followUp.Replace(reference, reference[..^1] + "z"), status: 422);
                 await Deny("custom tool ID on wrong item type", body: followUp.Replace("custom_tool_call\"", "message\""), status: 422);
-                await LongSessionChecks.Run(source, async (route, request) =>
+                var session = new LongSessionChecks(async (route, request) =>
                 {
                     int before = transport.Calls;
                     using var response = await Call(route, request);
                     string replyText = await response.Content.ReadAsStringAsync();
                     return ((int)response.StatusCode, transport.Calls - before, transport.Body, replyText);
                 }, check);
+                await session.Run(source);
                 File.WriteAllText(source, JsonSerializer.Serialize(new { Item = itemId[4..12] }));
                 await Deny("long secret inside generated custom tool ID", body: followUp, status: 422);
                 File.WriteAllText(source, JsonSerializer.Serialize(new { Reference = reference }));
@@ -614,6 +680,25 @@ internal static class ChatGptChecks
             await Deny("missing authorization", edit: r => r.Headers.Remove("Authorization"), status: 401);
             await Deny("project key on subscription route", edit: r =>
                 r.Headers.Authorization = new("Bearer", "sk-test-fixture"), status: 401);
+            foreach (var path in new[] { Responses, Responses + "/compact", Models })
+                await Deny("gateway key reused as provider bearer on " + path, path, path == Models ? null : ToolOutput,
+                    r => r.Headers.Authorization = new("bEaReR", key), 401);
+            await Deny("gateway key embedded in a provider credential", edit: r =>
+                r.Headers.Authorization = new("Bearer", "prefix-" + key.ToLowerInvariant()), status: 401);
+            await Deny("gateway key in forwarded metadata", edit: r =>
+                r.Headers.Add("X-Codex-Turn-State", "state-" + key), status: 422);
+            foreach (var path in new[] { Responses, Responses + "/compact" })
+            {
+                string escaped = "\\u" + ((int)key[0]).ToString("x4") + key[1..];
+                using var maskedKey = await Call(path, ToolOutput.Replace(Secret, escaped));
+                check(maskedKey.IsSuccessStatusCode && transport.Body == ToolOutput.Replace(Secret, "[SECRET]"),
+                    "a local key in decoded tool output stays masked on " + path);
+                using var lower = await Call(path, ToolOutput.Replace(Secret, key.ToLowerInvariant()));
+                check(lower.IsSuccessStatusCode && transport.Body == ToolOutput.Replace(Secret, "[SECRET]"),
+                    "lowercase hex rendering of the gateway key stays masked on " + path);
+                await Deny("gateway key in a protected field on " + path, path,
+                    JsonSerializer.Serialize(new { model = key, input = "hello" }), status: 422);
+            }
             await Deny("model lookup without gateway key", Models, null, r => r.Headers.Remove("X-SecretMask-Key"), 401);
             await Deny("secret in account header", edit: r =>
             {
@@ -654,6 +739,7 @@ internal static class ChatGptChecks
     sealed class ChatTransport : HttpMessageHandler
     {
         public int Calls;
+        public int HeaderCount;
         public bool Redirect, Expired;
         public HttpMethod? Method;
         public string Body = "", Target = "", Headers = "";
@@ -665,6 +751,7 @@ internal static class ChatGptChecks
             Method = request.Method;
             Target = request.RequestUri!.AbsoluteUri;
             Body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(token);
+            HeaderCount = request.Headers.Count();
             Headers = request.Headers.ToString();
             Auth = request.Headers.Authorization?.ToString();
             AccountId = request.Headers.TryGetValues("ChatGPT-Account-ID", out var ids) ? ids.Single() : null;

@@ -10,6 +10,7 @@ namespace SecretMask;
 internal sealed class GatewayState : IDisposable
 {
     internal const string Header = "X-SecretMask-Key";
+    const string Prefix = "Bearer ";
     const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     const UnixFileMode PrivateDir = PrivateFile | UnixFileMode.UserExecute;
     static readonly string[] Names = ["ca.crt", "localhost.crt", "localhost.key", "gateway.key"];
@@ -23,7 +24,7 @@ internal sealed class GatewayState : IDisposable
     {
         DirectoryPath = dir;
         Certificate = certificate;
-        key = Encoding.ASCII.GetBytes("Bearer " + token);
+        key = Encoding.ASCII.GetBytes(Prefix + token);
     }
 
     internal AesGcm ReceiptCipher()
@@ -43,6 +44,16 @@ internal sealed class GatewayState : IDisposable
         headers.TryGetValue(Header, out var values) && values.Count == 1 &&
         values[0] is { } token && token.Length == key.Length &&
         CryptographicOperations.FixedTimeEquals(key, Encoding.ASCII.GetBytes(token));
+
+    // After Accepts, the local header contains exactly "Bearer " and the verified hex key.
+    internal static bool ContainsLocalKey(IHeaderDictionary headers, string value) =>
+        value.AsSpan().Contains(headers[Header][0].AsSpan(Prefix.Length), StringComparison.OrdinalIgnoreCase);
+
+    internal IEnumerable<string> WithLocalKey(IEnumerable<string> values)
+    {
+        string token = Encoding.ASCII.GetString(key.AsSpan(Prefix.Length));
+        return values.Append(token).Append(token.ToLowerInvariant()).Append(token.ToUpperInvariant());
+    }
 
     // Domain-separated from authentication. Only pseudonyms for generated
     // Codex route IDs, stable across restarts of this particular gateway.

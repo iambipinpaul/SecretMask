@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Net.Http.Json;
+using System.Text.Json;
 using System.Diagnostics;
 using System.Xml.Linq;
 using SecretMask;
@@ -142,7 +143,9 @@ try
         int before = transport.Calls;
         using var response = await Call(path, body, change);
         var error = await response.Content.ReadAsStringAsync();
-        Check((int)response.StatusCode == status && before == transport.Calls && !error.Contains("plain-pear"), name);
+        Check((int)response.StatusCode == status && before == transport.Calls &&
+            (status != 422 || error.Contains("Nothing forwarded.")) &&
+            !error.Contains("plain-pear") && !error.Contains("beta=true") && !error.Contains("openai-dummy"), name);
     }
     const string responses = "/v1/responses";
     const string messages = "/v1/messages?beta=true";
@@ -154,6 +157,23 @@ try
         !transport.Headers.Contains("X-Private-Note"), "fixed OpenAI origin, caller authorization and header allowlist");
     Check(first.Content.Headers.ContentType?.MediaType == "text/event-stream" &&
         await first.Content.ReadAsStringAsync() == RecordingHandler.Sse, "SSE response passes through without unmasking");
+
+    foreach (bool failAfterFirst in new[] { false, true })
+    {
+        int before = transport.Calls;
+        using var request = new HttpRequestMessage(HttpMethod.Post, responses)
+        {
+            Content = new StringContent("""{"input":"plain-pear","stream":true}""", Encoding.UTF8, "application/json")
+        };
+        request.Headers.Add("Authorization", "Bearer openai-dummy");
+        await transport.CheckSse(local, request, "data: [SECRET]\r\n\r\n"u8.ToArray(),
+            failAfterFirst ? null : "data: [DONE]\n\n"u8.ToArray(), Check);
+        Check(transport.Calls == before + 1 && transport.Method == HttpMethod.Post &&
+            transport.Target == "https://api.openai.com/v1/responses" && transport.Auth == "Bearer openai-dummy" &&
+            transport.SentHeaders?.Count() == 1 && transport.Body == """{"input":"[SECRET]","stream":true}""",
+            "one masked streaming request reaches the expected provider");
+    }
+
     const string clean = """{ "messages": [{"content":"nothing private"}] }""";
     using var second = await Call(messages, clean);
     Check(second.IsSuccessStatusCode && transport.Target == "https://api.anthropic.com/v1/messages?beta=true" &&
@@ -162,13 +182,72 @@ try
     await Deny(messages, sample, 403, "Anthropic blocks a match by default");
     await Deny(responses, "{broken", 422, "invalid JSON never forwarded");
     await Deny(responses, """{"input":[{"type":"input_image","image_url":"example"}]}""", 422, "reject image payload");
+
+    Exception[] failures = [new InvalidOperationException("plain-pear"), new JsonException("plain-pear"), new UnsafePayload()];
+    foreach (var failure in failures)
+    {
+        int before = transport.Calls;
+        transport.NextResponse = () => throw failure;
+        using var reply = await Call(responses, """{"input":"plain-pear"}""");
+        string error = await reply.Content.ReadAsStringAsync();
+        Check(transport.Calls == before + 1 && transport.Target == "https://api.openai.com/v1/responses" &&
+            transport.Body == """{"input":"[SECRET]"}""" && transport.Auth == "Bearer openai-dummy",
+            $"one masked request reached the transport before {failure.GetType().Name}");
+        Check(reply.StatusCode == HttpStatusCode.BadGateway &&
+            error == """{"error":{"type":"local_filter","message":"Proxy or upstream failure."}}""",
+            $"{failure.GetType().Name} after dispatch returns a generic 502 without claiming nothing was forwarded");
+    }
+    const string providerError = """{"error":{"message":"Unsupported option."}}""";
+    int beforeProviderError = transport.Calls;
+    transport.NextResponse = () => new(HttpStatusCode.UnprocessableEntity)
+    {
+        Content = new StringContent(providerError, Encoding.UTF8, "application/json")
+    };
+    using (var reply = await Call(responses, clean, req =>
+    {
+        req.Headers.Add("OpenAI-Project", "fixture-project");
+        req.Headers.Add("X-Private-Note", "plain-pear");
+        req.Headers.Add(GatewayState.Header, "Bearer dummy-local-key");
+        req.Headers.Add("x-api-key", "unrelated");
+    }))
+    {
+        Check(transport.Calls == beforeProviderError + 1 && transport.Method == HttpMethod.Post &&
+            transport.Target == "https://api.openai.com/v1/responses" && transport.Body == clean &&
+            transport.Auth == "Bearer openai-dummy" && transport.SentHeaders?.Count() == 2 &&
+            transport.SentHeaders.GetValues("OpenAI-Project").Single() == "fixture-project",
+            "a provider 422 follows one POST to OpenAI with exactly the bearer and project headers");
+        Check(reply.StatusCode == HttpStatusCode.UnprocessableEntity && await reply.Content.ReadAsStringAsync() == providerError,
+            "a provider 422 passes through unchanged after one send");
+    }
+
     await Deny(responses, sample, 415, "reject compressed bytes", req => req.Content!.Headers.ContentEncoding.Add("zstd"));
     await Deny(responses, sample, 403, "reject browser origin", req => req.Headers.Add("Origin", "https://example.invalid"));
     await Deny(responses, sample, 401, "missing provider key", req => req.Headers.Remove("Authorization"));
+    await Deny(messages, clean, 401, "a bearer token cannot replace the Anthropic key", req =>
+    {
+        req.Headers.Remove("x-api-key");
+        req.Headers.Add("Authorization", "Bearer openai-dummy");
+    });
+    await Deny("/v1/messages?beta=false", clean, 404, "reject unrecognized Anthropic query");
+    await Deny(responses + "?beta=true", clean, 404, "Anthropic query is unavailable on OpenAI routes");
+    await Deny(responses, clean, 415, "reject non-UTF-8 charset", req => req.Content!.Headers.ContentType!.CharSet = "utf-16");
     await Deny(responses, sample, 422, "secret in optional header", req => req.Headers.Add("OpenAI-Project", "plain-pear"));
     await Deny("/v1/files", sample, 404, "no arbitrary route");
     await Deny(responses + "?secret=plain-pear", sample, 404, "no arbitrary query");
 
+    int previous = transport.Calls;
+    using var count = await Call("/v1/messages/count_tokens?beta=true", clean, req =>
+    {
+        req.Headers.Add("Authorization", "Bearer openai-dummy");
+        req.Headers.Add("OpenAI-Project", "unrelated");
+        req.Headers.Add("X-SecretMask-Key", "Bearer dummy-local-key");
+    });
+    Check(count.IsSuccessStatusCode && transport.Calls == previous + 1 && transport.Body == clean &&
+        transport.Target == "https://api.anthropic.com/v1/messages/count_tokens?beta=true" &&
+        transport.Auth == "anthropic-dummy" && !transport.Headers.Contains("unrelated") &&
+        !transport.Headers.Contains("dummy-local-key"), "count tokens forwards only the Anthropic credentials and query");
+    Put(aspire, """{"flag":"beta=true"}""");
+    await Deny(messages, clean, 422, "a matching Anthropic query cannot be forwarded or silently removed");
     Put(aspire, """{"rotated":"new-value"}""");
     using var rotated = await Call("/v1/chat/completions", """{"messages":[{"content":"plain-pear new-value"}]}""");
     Check(rotated.IsSuccessStatusCode && transport.Body.Contains("[SECRET] [SECRET]"), "refresh and retain rotated values for chat history");
@@ -240,14 +319,54 @@ internal sealed class RecordingHandler : HttpMessageHandler
 {
     public const string Sse = "data: [SECRET]\n\ndata: [DONE]\n\n";
     public int Calls;
-    public string Body = "", Target = "", Auth = "", Headers = "";
+    public Func<HttpResponseMessage>? NextResponse;
+    public HttpMethod? Method;
+    public System.Net.Http.Headers.HttpRequestHeaders? SentHeaders;
+    public string Headers => SentHeaders?.ToString() ?? "";
+    public string Body = "", Target = "", Auth = "";
+
+    // A null final event simulates a provider disconnect after the first bytes.
+    public async Task CheckSse(HttpClient local, HttpRequestMessage request, byte[] firstEvent,
+        byte[]? lastEvent, Action<bool, string> check)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var pipe = new System.IO.Pipelines.Pipe();
+        await pipe.Writer.WriteAsync(firstEvent, timeout.Token);
+        NextResponse = () => new(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(pipe.Reader.AsStream()) { Headers = { ContentType = new("text/event-stream") } }
+        };
+        using var reply = await local.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        using var stream = await reply.Content.ReadAsStreamAsync(timeout.Token);
+        var received = new byte[firstEvent.Length];
+        await stream.ReadExactlyAsync(received, timeout.Token);
+        check(reply.StatusCode == HttpStatusCode.OK && reply.Content.Headers.ContentType?.MediaType == "text/event-stream" &&
+            received.AsSpan().SequenceEqual(firstEvent), "first SSE event arrives intact while the upstream is still open");
+
+        // Only release the rest once the client has read the first event. Buffering would time out.
+        if (lastEvent != null) await pipe.Writer.WriteAsync(lastEvent, timeout.Token);
+        await pipe.Writer.CompleteAsync(lastEvent == null ? new IOException("plain-pear") : null);
+        using var tail = new MemoryStream();
+        bool aborted = false;
+        try { await stream.CopyToAsync(tail, timeout.Token); }
+        catch (IOException) when (lastEvent == null && !timeout.IsCancellationRequested) { aborted = true; }
+        check(lastEvent == null ? aborted && tail.Length == 0 : tail.ToArray().AsSpan().SequenceEqual(lastEvent),
+            lastEvent == null ? "late SSE failure aborts without appending a local error" : "final SSE event and EOF arrive intact");
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         Calls++;
+        Method = request.Method;
         Body = await request.Content!.ReadAsStringAsync(cancellationToken);
         Target = request.RequestUri!.AbsoluteUri;
         Auth = request.Headers.Authorization?.ToString() ?? request.Headers.GetValues("x-api-key").Single();
-        Headers = request.Headers.ToString();
+        SentHeaders = request.Headers;
+        if (NextResponse is { } respond)
+        {
+            NextResponse = null;
+            return respond();
+        }
         return new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(Sse, Encoding.UTF8, "text/event-stream")
