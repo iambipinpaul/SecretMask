@@ -12,7 +12,7 @@ dotnet publish src -c Release -o run --no-self-contained -p:UseAppHost=false
 ./scripts/macos.sh status
 ```
 
-Preview reads only a private copy of `examples/demo.json` and forwards no requests upstream. The installer runs `init` on every install to create or validate the local credentials. A PID means the process is running. Use the [gateway instructions](../README.md) to check the actual client connection with fictional data.
+Preview reads only a private copy of `examples/demo.json` and forwards no requests upstream. The installer runs `init` on every install to create or validate the local credentials. A PID means the process is running. Use the [gateway instructions](gateway.md#codex-with-chatgpt-sign-in) to check the actual client connection with fictional data.
 
 To see the launch configuration before installing, run `./scripts/macos.sh render-plist --preview`. This prints XML without creating files or starting the agent.
 
@@ -25,7 +25,7 @@ base="$HOME/Library/Application Support/SecretMask"
 dotnet "$base/app/SecretMask.dll" codex-config --state-dir "$base/state" --port 5279
 ```
 
-Follow the [client setup](../README.md) for the gateway and its certificate. Use `$base/state/ca.crt` for `CODEX_CA_CERTIFICATE` in the **Codex process**. An app started from the Dock may not inherit a variable set in Terminal. Keep `localhost.key` and `gateway.key` private. Never paste either key into a prompt. The gateway only handles requests routed to it.
+Follow the [client setup](gateway.md#codex-with-chatgpt-sign-in) for the gateway and its certificate. Use `$base/state/ca.crt` for `CODEX_CA_CERTIFICATE` in the **Codex process**. An app started from the Dock may not inherit a variable set in Terminal. Keep `localhost.key` and `gateway.key` private. Never paste either key into a prompt. The gateway only handles requests routed to it.
 
 After reviewing the settings and fully quitting the app, you can pass the certificate path to a new app process. This example assumes your desktop application is named ChatGPT. Use the installed application name if it differs.
 
@@ -37,7 +37,7 @@ Verify the preview reply in a new local chat. Desktop inheritance can vary by ve
 
 ## Switch to live forwarding
 
-Install again without `--preview` to enable discovery across this account’s .NET User Secrets and Aspire Development stores. Live mode forwards supported requests to the provider. The [coverage and limits](../README.md) apply across all projects.
+Install again without `--preview` to enable discovery across this account’s .NET User Secrets and Aspire Development stores. Live mode forwards supported requests to the provider. The [coverage and limits](gateway.md#limits-and-trust) apply across all projects.
 
 ```sh
 ./scripts/macos.sh install

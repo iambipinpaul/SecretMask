@@ -23,7 +23,7 @@ $base = Join-Path $env:LOCALAPPDATA 'SecretMask'
 dotnet "$base\app\SecretMask.dll" codex-config --state-dir "$base\state" --port 5279
 ```
 
-Follow the [client instructions](../README.md) using `$base\state\ca.crt` for `CODEX_CA_CERTIFICATE` in the Codex process. A desktop app launched independently may not inherit a variable set in a terminal. Only requests routed through the gateway receive protection.
+Follow the [client instructions](gateway.md#codex-with-chatgpt-sign-in) using `$base\state\ca.crt` for `CODEX_CA_CERTIFICATE` in the Codex process. A desktop app launched independently may not inherit a variable set in a terminal. Only requests routed through the gateway receive protection.
 
 ## Switch to live forwarding
 

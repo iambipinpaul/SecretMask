@@ -21,7 +21,7 @@ base="${XDG_DATA_HOME:-$HOME/.local/share}/SecretMask"
 dotnet "$base/app/SecretMask.dll" codex-config --state-dir "$base/state" --port 5279
 ```
 
-Follow the [client setup instructions](../README.md) to route a test session. Use only the dummy values in the example. Keep the gateway credential and private key out of chat, logs and source control.
+Follow the [client setup instructions](gateway.md#codex-with-chatgpt-sign-in) to route a test session. Use only the dummy values in the example. Keep the gateway credential and private key out of chat, logs and source control.
 
 ## Switch to live forwarding
 

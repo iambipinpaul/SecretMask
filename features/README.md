@@ -2,7 +2,7 @@
 
 This Feature runs the SecretMask gateway for Codex inside a Linux Dev Container. The default **preview** runs locally with two fictional values. In **live** mode, the gateway masks values from the container user's .NET User Secrets and Aspire development stores before forwarding supported requests to OpenAI. Both gateway builds are self-contained. Neither requires a separate .NET installation. Install Codex and any SSH server separately.
 
-Install the [public Feature](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask) from GitHub Container Registry without signing in. You can also [build the Feature locally](#build-and-release) or [try the C# proxy from source](../README.md#offline-quickstart).
+Install the [public Feature](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask) from GitHub Container Registry without signing in. You can also [build the Feature locally](#build-and-release) or [try the C# proxy from source](../docs/gateway.md#offline-quickstart).
 
 ## Start with preview
 
@@ -13,7 +13,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1.16": {}
+    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -38,7 +38,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1.16": {
+    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1": {
       "mode": "live",
       "configureCodex": true
     }
@@ -50,7 +50,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 
 | Option | When set to `false` |
 | --- | --- |
-| `allowRemovedSecretFiles` | Stop forwarding if a previously discovered file disappears, except for [recognized isolated copies](../README.md#editing-secrets-while-the-gateway-runs). |
+| `allowRemovedSecretFiles` | Stop forwarding if a previously discovered file disappears, except for [recognized isolated copies](../docs/gateway.md#editing-secrets-while-the-gateway-runs). |
 | `allowEmptySecrets` | Require at least one usable value on disk on every scan, including after deleting the last file. |
 
 For example, after you delete a file containing a password, the gateway keeps masking that password until it exits. If you recreate the file with a different password, the next successful scan protects both. A restart clears this history.
@@ -72,7 +72,7 @@ codex login status
 
 Codex supplies its ChatGPT credential to the local gateway, which sends it to the [first-party Codex backend](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway) with the masked request. No OpenAI API key is needed. Your subscription and workspace restrictions apply. Only use this in a trusted container. The gateway handles the session credential in memory.
 
-The filter replaces exact matches in supported outgoing text with `[SECRET]`. It can miss transformed or unregistered secrets. It cannot prevent another process under the same user from reading files. Voice, plugins, tools and other traffic may use separate routes. See [limits](../README.md).
+The filter replaces exact matches in supported outgoing text with `[SECRET]`. It can miss transformed or unregistered secrets. It cannot prevent another process under the same user from reading files. Voice, plugins, tools and other traffic may use separate routes. See [limits](../docs/gateway.md#limits-and-trust).
 
 ## Optional smart matching
 
@@ -92,7 +92,7 @@ The default is strict. Setting `smartMatching` to true requires an explicit list
 
 Smart preview adds a fictional `Display:Mode` with the value `auto`. In a direct text request, `automatic automation` gives zero matches and `password=auto token: auto` gives two. Codex can add more context. Live mode reads the container user's stores and ignores the preview fixtures. The same value found under any strict key stays strict, including after rotation.
 
-The [matching rules and limitations](../README.md#optional-smart-matching-for-public-settings) apply to both builds. Use only public settings. Remove these options and rebuild to revert.
+The [matching rules and limitations](../docs/gateway.md#optional-smart-matching-for-public-settings) apply to both builds. Use only public settings. Remove these options and rebuild to revert.
 
 ## Choosing a build
 
@@ -101,7 +101,7 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1.16": {
+    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1": {
       "nativeAot": true
     }
   }
@@ -114,23 +114,25 @@ To switch back, set `nativeAot` to `false` or omit it and rebuild. Pin a full ve
 
 ## Upgrading
 
+Use `:0.1` to follow public patches when you rebuild. To pin a specific build, use its exact [version tag](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask/versions). If you use a Dev Container lockfile, update it when upgrading.
+
 Version 0.1.16 is the first public release. It includes stricter checks on gateway credentials and Codex approvals, and distinguishes local rejections from upstream HTTP 422 responses.
 
-**Existing private installations** can keep their current `ghcr.io/iambipinpaul/secretmask/secretmask` reference and credentials. Private versions through 0.1.15 remain at their original location and do not receive the public fixes. To switch, replace just the Feature key with `ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1.16`, keep your options and rebuild. Use one SecretMask entry per container.
+**Existing private installations** can keep their current `ghcr.io/iambipinpaul/secretmask/secretmask` reference and credentials. Private versions through 0.1.15 remain at their original location and do not receive the public fixes. To switch, replace just the Feature key with `ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1`, keep your options and rebuild. Use one SecretMask entry per container.
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
 
-Version 0.1.15 lets live Codex sessions resume [verified subagent handoffs](../README.md#codex-subagents) for seven days across gateway restarts with the same private state. A fresh container may lose that state. For an older parent chat, send another message. If a short secret matches an unverifiable encrypted part of a past direct reply, SecretMask omits that part and masks the readable text. The model may lose encrypted-only context. No configuration change is needed.
+Version 0.1.15 lets live Codex sessions resume [verified subagent handoffs](../docs/gateway.md#codex-subagents) for seven days across gateway restarts with the same private state. A fresh container may lose that state. For an older parent chat, send another message. If a short secret matches an unverifiable encrypted part of a past direct reply, SecretMask omits that part and masks the readable text. The model may lose encrypted-only context. No configuration change is needed.
 
-Version 0.1.14 fixes HTTP 422 when a stored number overlaps an optional timeout in a replayed `collaboration.wait_agent` or `multi_agent_v1.wait_agent` call. Retry the same chat after upgrading. Standalone numeric secrets stay protected. See [numbers in Codex history](../README.md#numbers-in-codex-history).
+Version 0.1.14 fixes HTTP 422 when a stored number overlaps an optional timeout in a replayed `collaboration.wait_agent` or `multi_agent_v1.wait_agent` call. Retry the same chat after upgrading. Standalone numeric secrets stay protected. See [numbers in Codex history](../docs/gateway.md#numbers-in-codex-history).
 
 Leave `agentNamespace` empty for standard Codex. If you configured a custom Codex V2 tool namespace, set this Feature option to the same trusted name, for example `"agentNamespace": "team_agents"`. It applies only to the optional timeout on replayed V2 waits. It does not edit Codex settings or enable custom encrypted handoffs.
 
-Version 0.1.13 keeps [Codex prompt caching](../README.md#codex-prompt-caching) working when a short stored value overlaps a generated session or thread ID. It works automatically in live masking mode. A conversation that switches to a replacement ID may need to warm the cache again.
+Version 0.1.13 keeps [Codex prompt caching](../docs/gateway.md#codex-prompt-caching) working when a short stored value overlaps a generated session or thread ID. It works automatically in live masking mode. A conversation that switches to a replacement ID may need to warm the cache again.
 
-Version 0.1.12 fixes a reviewer startup failure when a short stored value overlaps an [encrypted Codex handoff](../README.md#codex-subagents). After upgrading, ask Codex to start a fresh reviewer. A message created before the gateway started cannot be verified from old chat history.
+Version 0.1.12 fixes a reviewer startup failure when a short stored value overlaps an [encrypted Codex handoff](../docs/gateway.md#codex-subagents). After upgrading, ask Codex to start a fresh reviewer. A message created before the gateway started cannot be verified from old chat history.
 
-Version 0.1.11 fixes recurring HTTP 422 errors when a stored number matches a [timer, token limit or timestamp in Codex history](../README.md#numbers-in-codex-history). Retry the affected turn after upgrading. A protected number in a required field can still block the request.
+Version 0.1.11 fixes recurring HTTP 422 errors when a stored number matches a [timer, token limit or timestamp in Codex history](../docs/gateway.md#numbers-in-codex-history). Retry the affected turn after upgrading. A protected number in a required field can still block the request.
 
 Version 0.1.10 lets live sessions start with empty stores and continue after file deletion by default. See [live mode](#use-live-mode) for the independent `allowEmptySecrets` and `allowRemovedSecretFiles` settings.
 
@@ -140,13 +142,13 @@ Version 0.1.8 introduced the optional Native AOT build for Linux x64 and Arm64.
 
 Version 0.1.7 fixes a local HTTP 422 in **Approve for me** when a short stored value such as `auto` overlaps with the ChatGPT reviewer name. The gateway preserves the exact `codex-auto-review` value only in the top-level Codex model field. Matches of five or more characters in that name still block forwarding. Ordinary text masking and checks on the proposed action are unchanged.
 
-Version 0.1.6 fixes a local HTTP 422 when short values overlap with recognized reasoning IDs or encrypted replay state. It preserves model settings during switches and checks that the planned action reaches automatic review unchanged. If masking would change the action or the decision schema, the gateway blocks that review locally. See [permissions and model switching](../README.md#permissions-and-model-switching).
+Version 0.1.6 fixes a local HTTP 422 when short values overlap with recognized reasoning IDs or encrypted replay state. It preserves model settings during switches and checks that the planned action reaches automatic review unchanged. If masking would change the action or the decision schema, the gateway blocks that review locally. See [permissions and model switching](../docs/gateway.md#permissions-and-model-switching).
 
 Version 0.1.5 fixed a local HTTP 422 that could follow a successful greeting when Codex used a custom tool. It recognizes the separate IDs for the tool and its result, plus their shared call reference. Short values still get masked in tool arguments, results and regular text. A longer secret match or a damaged ID still blocks the request locally.
 
 Version 0.1.4 fixed invalid `input[].id` errors caused by a short value matching part of a Codex additional-tools ID. It also keeps recognized function call IDs paired with their results. If an older chat still contains a damaged ID, start a new chat. The gateway never rewrites saved conversations.
 
-Version 0.1.3 fixed a local HTTP 422 on plain Codex messages when stored values overlap with request metadata. The gateway omits matching optional headers and client metadata, preserves fixed protocol fields, and keeps masking short values in prompts, history and tool results. Arbitrary keys and protected fields can still cause HTTP 422. See [matching rules](../README.md#codex-protocol-fields).
+Version 0.1.3 fixed a local HTTP 422 on plain Codex messages when stored values overlap with request metadata. The gateway omits matching optional headers and client metadata, preserves fixed protocol fields, and keeps masking short values in prompts, history and tool results. Arbitrary keys and protected fields can still cause HTTP 422. See [matching rules](../docs/gateway.md#codex-protocol-fields).
 
 ## SSH and provider settings
 
@@ -181,10 +183,8 @@ devcontainer features test --project-folder features -f secretmask --skip-autoge
 
 [The workflow](../.github/workflows/features.yml) builds and exercises each pair on its own Linux architecture. It combines all four binaries into one Feature and checks installed hashes, both configuration options, SSH shell startup and live discovery on Ubuntu 24.04 and 26.04 with synthetic data. The integration tests use a simulated ChatGPT backend. No subscription credentials are required for CI.
 
-Pull requests and pushes to `main` build and test the Feature without publishing. Existing private packages keep their pinned versions. To try changes from this checkout, build locally using the commands above.
+Every push to `main` in the public SecretMask repository, including a merged pull request, automatically publishes the tested Feature to `ghcr.io/iambipinpaul/secretmask-features/secretmask`. Pull requests only build and test. The release job checks that both private packages remain private and their tags still point to the same digests.
 
-To release a new version, update `version` in [devcontainer-feature.json](src/secretmask/devcontainer-feature.json) and the public examples. Run `bash features/test-release.sh` to exercise the release checks offline.
+The [Feature manifest](src/secretmask/devcontainer-feature.json) sets the major and minor version. CI replaces the patch number with the workflow run number before testing, so patch numbers can have gaps. A rerun verifies an existing version without republishing it. Older runs cannot roll back the collection. No version commit is needed.
 
-1. Manually run [SecretMask Dev Container Feature](https://github.com/iambipinpaul/SecretMask/actions/workflows/features.yml) on `main` in the public SecretMask repository and choose **publish**. The job publishes the tested binaries to the dedicated `iambipinpaul/secretmask-features` collection. It rejects a reused exact version and compares both private packages’ tags and digests before and after publication.
-2. Confirm that the [Feature](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask) and its [collection](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features) are public. Leave the original `secretmask/secretmask` and `secretmask` packages private.
-3. Run the same workflow with **verify**. It installs the exact public version on a fresh runner with an empty Docker configuration and no account credentials. It tests preview, simulated live requests, and both runtime options.
+After publication, a fresh runner installs the README's `:0.1` tag and the exact version without registry credentials. Run [the workflow](https://github.com/iambipinpaul/SecretMask/actions/workflows/features.yml) manually with **verify** to repeat those checks, **test** to build without publishing, or **publish** on `main` to create a new release. Run `bash features/test-release.sh` to exercise the safeguards offline.

@@ -1,6 +1,6 @@
 # Contributing to SecretMask for .NET
 
-Start with the [offline quickstart](README.md#offline-quickstart). The production project is [src](src/SecretMask.csproj). The [console suite](tests/SecretMask.Tests.csproj) references it directly and can exercise internal types. Both target .NET 10.
+Start with the [offline quickstart](docs/gateway.md#offline-quickstart). The production project is [src](src/SecretMask.csproj). The [console suite](tests/SecretMask.Tests.csproj) references it directly and can exercise internal types. Both target .NET 10.
 
 ## Follow a request
 
@@ -51,7 +51,7 @@ python3 -I scripts/codex-modes/check.py --restart-only
 - The restart check also sends a main turn and a synthetic automatic review. The review must use the parent's recorded cache alias. Removing the strict result type must produce zero sends.
 - The concurrency test pairs each prompt with its expected route, cache key and reply. Both streaming paths must deliver bytes while the provider is still open. A later failure must abort without appending an error. Only a complete ChatGPT event can authorize replay.
 - For store limits, load two individually valid generations. Their union must succeed at each limit, fail locally with 503 one value or character above it, and recover with both generations protected.
-- The suite simulates Ask for approval, Approve for me and Full access. Codex owns manual decisions. Automatic review must preserve the action and decision schema or fail locally. See [additional checks](README.md#build-and-verify) for packaged binaries, the network-disabled Codex app-server run and the catalog comparison.
+- The suite simulates Ask for approval, Approve for me and Full access. Codex owns manual decisions. Automatic review must preserve the action and decision schema or fail locally. See [additional checks](docs/gateway.md#build-and-verify) for packaged binaries, the network-disabled Codex app-server run and the catalog comparison.
 - Keep production sources directly under `src/` while [the offline harness](scripts/codex-modes/check.py) copies `*.cs` there. [The catalog check](scripts/check-codex-catalog.py) reads `Describe` and `IsKnownModel` in `src/CodexProtocol.cs`. Update these scripts if those locations or formats change.
 
-Read the [security limits](README.md#limits-and-trust) before testing. Keep real credentials, profiles, prompts, TLS keys and gateway state out of fixtures and reports. [Report suspected vulnerabilities privately](SECURITY.md).
+Read the [security limits](docs/gateway.md#limits-and-trust) before testing. Keep real credentials, profiles, prompts, TLS keys and gateway state out of fixtures and reports. [Report suspected vulnerabilities privately](SECURITY.md).
