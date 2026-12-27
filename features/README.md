@@ -2,15 +2,9 @@
 
 This Feature runs the SecretMask gateway for Codex inside a Linux Dev Container. The default **preview** runs locally with two fictional values. In **live** mode, the gateway masks values from the container user's .NET User Secrets and Aspire development stores before forwarding supported requests to OpenAI. Both gateway builds are self-contained. Neither requires a separate .NET installation. Install Codex and any SSH server separately.
 
-The packaged Feature below requires access to a private registry. To build and test the C# proxy from source, follow the [offline quickstart](../README.md#offline-quickstart). You can also [build the Feature locally](#build-and-release) without this package.
+Install the [public Feature](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask) from GitHub Container Registry without signing in. You can also [build the Feature locally](#build-and-release) or [try the C# proxy from source](../README.md#offline-quickstart).
 
 ## Start with preview
-
-On the machine running the Dev Container CLI, authenticate to private GHCR with an account that can read this package. Use a [classic token with only `read:packages`](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry) at the Docker password prompt and a credential helper. Keep the token out of your repo, image, and container environment.
-
-```sh
-docker login ghcr.io -u YOUR_GITHUB_USERNAME
-```
 
 Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container when changing versions or modes. Use a non-root development user under `/home` on Ubuntu 24.04 or 26.04, or Debian 12 or 13, on Linux x64 or Arm64.
 
@@ -19,7 +13,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.15": {}
+    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1.16": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -44,7 +38,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.15": {
+    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1.16": {
       "mode": "live",
       "configureCodex": true
     }
@@ -107,7 +101,7 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.15": {
+    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1.16": {
       "nativeAot": true
     }
   }
@@ -116,9 +110,13 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 
 Both builds support preview, live forwarding, and manual or automatic Codex setup. Keep your existing `mode` and `configureCodex` values when switching. The package contains both builds for Linux x64 and Arm64. Installation checks and copies only the selected binary. If that binary is unavailable or damaged, installation fails.
 
-To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the previous release, pin the full `:0.1.14` tag. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
+To switch back, set `nativeAot` to `false` or omit it and rebuild. Pin a full version to keep a specific release. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
 
 ## Upgrading
+
+Version 0.1.16 is the first public release. It includes stricter checks on gateway credentials and Codex approvals, and distinguishes local rejections from upstream HTTP 422 responses.
+
+**Existing private installations** can keep their current `ghcr.io/iambipinpaul/secretmask/secretmask` reference and credentials. Private versions through 0.1.15 remain at their original location and do not receive the public fixes. To switch, replace just the Feature key with `ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1.16`, keep your options and rebuild. Use one SecretMask entry per container.
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
 
@@ -185,6 +183,8 @@ devcontainer features test --project-folder features -f secretmask --skip-autoge
 
 Pull requests and pushes to `main` build and test the Feature without publishing. Existing private packages keep their pinned versions. To try changes from this checkout, build locally using the commands above.
 
-Publication requires a manual workflow run on `main` in the original private repository. On a public repository the release jobs stay disabled. When publication runs, a read-only job verifies both packages are private, installs the exact version from GHCR and tests preview and live startup.
+To release a new version, update `version` in [devcontainer-feature.json](src/secretmask/devcontainer-feature.json) and the public examples. Run `bash features/test-release.sh` to exercise the release checks offline.
 
-For a new release, increment `version` in [devcontainer-feature.json](src/secretmask/devcontainer-feature.json) and update the current examples here. Already published exact versions are skipped. Binaries and checksums are generated in CI and excluded from Git.
+1. Manually run [SecretMask Dev Container Feature](https://github.com/iambipinpaul/SecretMask/actions/workflows/features.yml) on `main` in the public SecretMask repository and choose **publish**. The job publishes the tested binaries to the dedicated `iambipinpaul/secretmask-features` collection. It rejects a reused exact version and compares both private packages’ tags and digests before and after publication.
+2. Confirm that the [Feature](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask) and its [collection](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features) are public. Leave the original `secretmask/secretmask` and `secretmask` packages private.
+3. Run the same workflow with **verify**. It installs the exact public version on a fresh runner with an empty Docker configuration and no account credentials. It tests preview, simulated live requests, and both runtime options.

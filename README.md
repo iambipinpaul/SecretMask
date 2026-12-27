@@ -66,7 +66,19 @@ For the platform guides and remaining examples, build into `run/` once. A prebui
 dotnet publish src -c Release -o run --no-self-contained -p:UseAppHost=false
 ```
 
-**[Private Dev Container Feature](features/README.md)** — Use the offline preview by default or [opt in to live masking with ChatGPT sign-in](features/README.md#use-live-mode). Includes SSH certificate setup for Bash and Zsh on Linux x64 and Arm64.
+## Dev Containers
+
+Merge the [SecretMask Feature](features/README.md) into your existing `.devcontainer/devcontainer.json` and rebuild. The [public package](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask) installs without a GitHub login or registry token.
+
+```json
+{
+  "features": {
+    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1.16": {}
+  }
+}
+```
+
+The default preview stays offline and uses fictional secrets. [Live mode](features/README.md#use-live-mode) requires ChatGPT sign-in for Codex. The Feature supports Linux x64 and Arm64 with managed and Native AOT builds. Existing private installations can keep their current configuration.
 
 ## Codex with ChatGPT sign-in
 
