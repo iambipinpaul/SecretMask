@@ -23,29 +23,6 @@ internal static class ReplayControls
 
         bool Has(string key, JsonValueKind kind = JsonValueKind.String) =>
             args.TryGetProperty(key, out var arg) && arg.ValueKind == kind;
-        bool Targets(bool threads)
-        {
-            if (!args.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Array ||
-                targets.GetArrayLength() == 0 || (threads && targets.GetArrayLength() > 8))
-            {
-                return false;
-            }
-
-            foreach (var target in targets.EnumerateArray())
-            {
-                var id = target;
-                if (threads && (target.ValueKind != JsonValueKind.Object || !target.TryGetProperty("threadId", out id)))
-                {
-                    return false;
-                }
-
-                if (id.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(id.GetString()))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
 
         // Tool search uses an object on the wire. Function calls use a JSON string.
         if (call.GetProperty("type").ValueEquals("tool_search_call"))
@@ -55,49 +32,18 @@ internal static class ReplayControls
                 execution.ValueEquals("client") && !call.TryGetProperty("namespace", out _) && !call.TryGetProperty("name", out _);
         }
 
-        if (!call.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String)
-        {
-            return false;
-        }
+        if (FunctionName(call) is not { } function) return false;
 
-        string tool = name.GetString()!;
-        string ns = "functions";
-        if (call.TryGetProperty("namespace", out var explicitNamespace))
+        // Add optional controls here only after checking their shape and range.
+        // Required fields and unknown tools always fall through to rejection.
+        return (function.Namespace, function.Tool, field.Name) switch
         {
-            if (explicitNamespace.ValueKind != JsonValueKind.String)
-            {
-                return false;
-            }
-
-            if (!explicitNamespace.ValueEquals(""))
-            {
-                ns = explicitNamespace.GetString()!;
-            }
-        }
-        else if (tool.IndexOf('.') is > 0 and var dot)
-        {
-            // Some historical clients flatten the namespace into the function name.
-            ns = tool[..dot];
-            tool = tool[(dot + 1)..];
-        }
-
-        if (tool == "wait_agent" && field.NameEquals("timeout_ms") && value > 0)
-        {
-            if (ns == "multi_agent_v1")
-            {
-                return Targets(threads: false);
-            }
-
-            if (ns == "functions")
-            {
-                return true;
-            }
+            ("multi_agent_v1", "wait_agent", "timeout_ms") => value > 0 && ValidTargets(args, threads: false),
+            ("functions", "wait_agent", "timeout_ms") => value > 0,
             // V2 has exactly one optional field. Extra data cannot select this exception.
-            return (ns == "collaboration" || ns == agentNamespace) && args.GetPropertyCount() == 1;
-        }
+            (var ns, "wait_agent", "timeout_ms") when ns == "collaboration" || ns == agentNamespace =>
+                value > 0 && args.GetPropertyCount() == 1,
 
-        return (ns, tool, field.Name) switch
-        {
             ("functions", "wait", "yield_time_ms") => value is > 0 and <= 300_000 && Has("cell_id"),
             ("functions", "wait", "max_tokens") => value > 0 && Has("cell_id"),
             ("functions", "wait", "timeout_ms") => value > 0 && Has("ids", JsonValueKind.Array),
@@ -107,7 +53,7 @@ internal static class ReplayControls
             ("functions", "shell", "timeout_ms") => value > 0 && Has("command", JsonValueKind.Array),
             ("functions", "shell_command", "timeout_ms") => value > 0 && Has("command"),
 
-            ("codex_tui", "wait_threads", "timeoutMs") => value <= 120_000 && Targets(threads: true),
+            ("codex_tui", "wait_threads", "timeoutMs") => value <= 120_000 && ValidTargets(args, threads: true),
             ("codex_tui", "list_threads" or "list_archived_threads", "limit") => value is > 0 and <= 50,
             ("codex_tui", "read_thread", "turnLimit") => value is > 0 and <= 10 && Has("threadId"),
             ("codex_tui", "read_thread", "maxOutputCharsPerItem") => value <= 20_000 && Has("threadId"),
@@ -127,5 +73,39 @@ internal static class ReplayControls
                 (value > 0 || field.NameEquals("context_lines")) && Has("queries", JsonValueKind.Array),
             _ => false
         };
+    }
+
+    static (string Namespace, string Tool)? FunctionName(JsonElement call)
+    {
+        if (!call.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String)
+            return null;
+
+        string tool = name.GetString()!;
+        if (call.TryGetProperty("namespace", out var ns))
+        {
+            if (ns.ValueKind != JsonValueKind.String) return null;
+            return (ns.ValueEquals("") ? "functions" : ns.GetString()!, tool);
+        }
+
+        // Only clients without a namespace field can use the old dotted spelling.
+        int dot = tool.IndexOf('.');
+        return dot > 0 ? (tool[..dot], tool[(dot + 1)..]) : ("functions", tool);
+    }
+
+    static bool ValidTargets(JsonElement args, bool threads)
+    {
+        if (!args.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Array ||
+            targets.GetArrayLength() == 0 || (threads && targets.GetArrayLength() > 8))
+            return false;
+
+        foreach (var target in targets.EnumerateArray())
+        {
+            var id = target;
+            if (threads && (target.ValueKind != JsonValueKind.Object || !target.TryGetProperty("threadId", out id)))
+                return false;
+            if (id.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(id.GetString()))
+                return false;
+        }
+        return true;
     }
 }

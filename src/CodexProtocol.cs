@@ -9,38 +9,126 @@ internal static class CodexProtocol
         value.Length == 36 && !value.ContainsAnyExcept("0123456789abcdefABCDEF-") &&
         Guid.TryParseExact(value, "D", out _);
 
-    // Codex 0.180 sends the planned action as a separate JSON string in the
-    // reviewer message. A developer note can follow it on persistent effort.
+    static JsonElement Field(JsonElement item, string key) =>
+        item.ValueKind == JsonValueKind.Object && item.TryGetProperty(key, out var value) ? value : default;
+
+    static string? StringValue(JsonElement item) => item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+
+    static readonly string[] DecisionFields = ["outcome", "risk_level", "user_authorization"];
+
+    // Codex 0.180.0 requires only outcome. Match the entire non-strict format so
+    // a new constraint cannot silently change which decisions are possible.
+    static readonly JsonElement AppServerDecision = JsonElement.Parse("""
+        {
+          "name": "codex_output_schema", "type": "json_schema", "strict": false,
+          "schema": {
+            "type": "object", "additionalProperties": false, "required": ["outcome"],
+            "properties": {
+              "risk_level": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+              "user_authorization": {"type": "string", "enum": ["unknown", "low", "medium", "high"]},
+              "outcome": {"type": "string", "enum": ["allow", "deny"]},
+              "rationale": {"type": "string"}
+            }
+          }
+        }
+        """u8);
+
+    // Accept only the reviewed keywords. Even with the right enum, a constraint
+    // such as "const" can remove the reviewer's ability to deny an action.
+    static bool KnownShape(JsonElement item, string type, params ReadOnlySpan<string> keys)
+    {
+        if (item.ValueKind != JsonValueKind.Object) return false;
+        foreach (var field in item.EnumerateObject())
+        {
+            bool known = field.Name switch
+            {
+                "type" => StringValue(field.Value) == type,
+                "description" or "title" => field.Value.ValueKind == JsonValueKind.String,
+                _ => keys.Contains(field.Name)
+            };
+            if (!known) return false;
+        }
+        return true;
+    }
+
+    static bool Choices(JsonElement values, params ReadOnlySpan<string> expected)
+    {
+        if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != expected.Length) return false;
+        foreach (var choice in expected)
+            if (!values.EnumerateArray().Any(v => StringValue(v) == choice)) return false;
+        return true;
+    }
+
+    static bool KnownDecision(JsonElement format, JsonElement schema, JsonElement properties)
+    {
+        var strict = Field(format, "strict").ValueKind;
+        if (strict == JsonValueKind.False) return JsonElement.DeepEquals(format, AppServerDecision);
+        if (!KnownShape(format, "json_schema", "name", "schema", "strict") ||
+            StringValue(Field(format, "name")) != "codex_output_schema" ||
+            strict is not (JsonValueKind.Undefined or JsonValueKind.True) ||
+            !KnownShape(schema, "object", "properties", "required", "additionalProperties") ||
+            Field(schema, "additionalProperties").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.False))
+            return false;
+        // The minimal format omits types. Strict reviews must constrain the result to an object.
+        if (strict == JsonValueKind.True && (!format.TryGetProperty("type", out _) || !schema.TryGetProperty("type", out _)))
+            return false;
+
+        foreach (var field in properties.EnumerateObject())
+        {
+            if (!KnownShape(field.Value, "string", "enum")) return false;
+            var choices = Field(field.Value, "enum");
+            bool omitted = choices.ValueKind == JsonValueKind.Undefined;
+            bool valid = field.Name switch
+            {
+                "outcome" => Choices(choices, "allow", "deny"),
+                "risk_level" => omitted || Choices(choices, "low", "medium", "high", "critical"),
+                "user_authorization" => omitted || Choices(choices, "unknown", "low", "medium", "high"),
+                "rationale" => omitted && StringValue(Field(field.Value, "type")) == "string",
+                _ => false
+            };
+            if (!valid) return false;
+        }
+
+        if (!schema.TryGetProperty("required", out var required)) return strict == JsonValueKind.Undefined;
+        if (required.ValueKind != JsonValueKind.Array) return false;
+        var optional = properties.EnumerateObject().Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        foreach (var entry in required.EnumerateArray())
+            if (StringValue(entry) is not { } key || !optional.Remove(key)) return false;
+        return !DecisionFields.Any(optional.Contains);
+    }
+
+    // Identify approval traffic independently of the schema we are about to trust.
+    // Codex 0.180 can use a different model and append a developer note after the action.
     public static bool CheckReview(JsonElement request, TextFilter filter)
     {
-        if (!request.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.Object ||
-            !text.TryGetProperty("format", out var format) || format.ValueKind != JsonValueKind.Object ||
-            !format.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String ||
-            !name.ValueEquals("codex_output_schema") ||
-            !format.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.Object ||
-            !schema.TryGetProperty("properties", out var props) || props.ValueKind != JsonValueKind.Object ||
-            !props.TryGetProperty("outcome", out _) || !props.TryGetProperty("risk_level", out _) ||
-            !props.TryGetProperty("user_authorization", out _))
-            return request.TryGetProperty("model", out var model) &&
-                model.ValueKind == JsonValueKind.String && model.ValueEquals("codex-auto-review");
+        const string label = "Planned action JSON:";
+        const string end = ">>> APPROVAL REQUEST END";
+        bool reviewer = StringValue(Field(request, "model")) == "codex-auto-review";
+        var format = Field(Field(request, "text"), "format");
+        var schema = Field(format, "schema");
+        var properties = Field(schema, "properties");
+        var input = Field(request, "input");
+        var user = input.ValueKind == JsonValueKind.Array
+            ? input.EnumerateArray().LastOrDefault(i => StringValue(Field(i, "role")) == "user") : default;
+        var parts = Field(user, "content");
+        int count = parts.ValueKind == JsonValueKind.Array ? parts.GetArrayLength() : 0;
+        static string? Text(JsonElement part) => StringValue(Field(part, "text"));
 
-        if (!request.TryGetProperty("input", out var items) || items.ValueKind != JsonValueKind.Array)
+        int markers = count == 0 ? 0 : parts.EnumerateArray().Count(p => Text(p)?.Trim() is label or end);
+        bool decision = DecisionFields.All(key => Field(properties, key).ValueKind != JsonValueKind.Undefined);
+        bool reviewerFormat = reviewer && format.ValueKind != JsonValueKind.Undefined;
+        if (markers == 0 && !decision && !reviewerFormat)
+            return reviewer; // Model-only traffic still disables the historical handoff fallback.
+
+        bool Sensitive(string value) => value.Contains(TextFilter.Mask, StringComparison.Ordinal) || filter.Contains(value);
+        bool Marker(int index, string expected) => Text(parts[index]) is { } value &&
+            value.Trim() == expected && !Sensitive(value);
+        // Never let an earlier action in the same message fall back to ordinary prose.
+        if (markers != 2 || count < 3 || !decision || !KnownDecision(format, schema, properties) ||
+            !Marker(count - 3, label) || !Marker(count - 1, end) ||
+            Text(parts[count - 2]) is not { } planned)
             throw new UnsafePayload(Rejection.Review);
-        var message = items.EnumerateArray().LastOrDefault(i => i.ValueKind == JsonValueKind.Object &&
-            i.TryGetProperty("role", out var role) && role.ValueKind == JsonValueKind.String && role.ValueEquals("user"));
-        if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("content", out var parts) ||
-            parts.ValueKind != JsonValueKind.Array || parts.GetArrayLength() < 3)
-            throw new UnsafePayload(Rejection.Review);
-        string Part(int fromEnd)
-        {
-            var part = parts[parts.GetArrayLength() - fromEnd];
-            return part.ValueKind == JsonValueKind.Object && part.TryGetProperty("text", out var value) &&
-                value.ValueKind == JsonValueKind.String ? value.GetString()! : throw new UnsafePayload(Rejection.Review);
-        }
-        if (Part(3).Trim() != "Planned action JSON:" || Part(1).Trim() != ">>> APPROVAL REQUEST END")
-            throw new UnsafePayload(Rejection.Review);
-        string planned = Part(2);
-        bool Sensitive(string value) => value.Contains("[SECRET]", StringComparison.Ordinal) || filter.Contains(value);
+
         bool HasMatch(JsonElement value) => value.ValueKind switch
         {
             JsonValueKind.Object => value.EnumerateObject().Any(p => Sensitive(p.Name) || HasMatch(p.Value)),

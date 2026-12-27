@@ -81,6 +81,13 @@ internal sealed class AgentHandoffs
         return null;
     }
 
+    // Observation and replay must agree on which collaboration calls can establish a handoff.
+    static string? HandoffMethod(JsonElement item)
+    {
+        var name = Field(item, "name");
+        return name is "spawn_agent" or "send_message" or "followup_task" ? name : null;
+    }
+
     // A spawn names a direct child. Subsequent messages may refer to the same
     // child by its short name or absolute path. Do not infer arbitrary routes.
     internal void Observe(Route route, TextFilter filter, ReadOnlyMemory<byte> data)
@@ -92,18 +99,16 @@ internal sealed class AgentHandoffs
             var root = doc.RootElement;
             if (Field(root, "type") != "response.output_item.done" || !root.TryGetProperty("item", out var item) ||
                 Field(item, "type") != "function_call" || Field(item, "namespace") != "collaboration" ||
-                Field(item, "name") is not ("spawn_agent" or "send_message" or "followup_task") ||
-                Field(item, "status") != "completed" ||
+                HandoffMethod(item) is not { } method || Field(item, "status") != "completed" ||
                 !CodexProtocol.IsGeneratedId("function_call", "call_id", Field(item, "call_id") ?? "") ||
                 Field(item, "arguments") is not { } args) return;
             using var parsed = JsonDocument.Parse(args, options);
-            bool spawn = Field(item, "name") == "spawn_agent";
+            bool spawn = method == "spawn_agent";
             var target = Field(parsed.RootElement, spawn ? "task_name" : "target");
             var payload = Field(parsed.RootElement, "message");
             if (target is null || payload is null || !CodexProtocol.IsOpaqueValue(payload) ||
                 filter.HandoffPattern(payload, out var matches) is not { } pattern) return;
             var digest = Digest(payload);
-            var method = Field(item, "name")!;
             var callId = Field(item, "call_id")!;
             var argsDigest = Digest(args);
             bool absoluteTarget = !spawn && target.StartsWith('/');
@@ -113,7 +118,7 @@ internal sealed class AgentHandoffs
                 if (author == null || author.Length > 512) return;
                 // Index both directions by the original parent-child relationship.
                 // Only an observed child may issue a reply to its direct parent.
-                if (Field(item, "name") == "send_message" && route.Parent is { } parent &&
+                if (method == "send_message" && route.Parent is { } parent &&
                     (target == author[..author.LastIndexOf('/')] || target == ".."))
                 {
                     Save(new(route.Account, route.Session, parent, author, digest, Reply: true),
@@ -171,8 +176,7 @@ internal sealed class AgentHandoffs
     Proof VerifyArguments(Route route, TextFilter filter, JsonElement item, int? rootHits)
     {
         if (Field(item, "namespace") != "collaboration" || Field(item, "call_id") is not { } id ||
-            Field(item, "name") is not { } method || method is not ("spawn_agent" or "send_message" or "followup_task") ||
-            Field(item, "arguments") is not { Length: <= 262144 } args ||
+            HandoffMethod(item) is not { } method || Field(item, "arguments") is not { Length: <= 262144 } args ||
             args.Contains('\\') || filter.HandoffMatches(args) is not { } count || count == 0) return default;
         string digest = Digest(args);
         lock (gate)
@@ -195,31 +199,38 @@ internal sealed class AgentHandoffs
         return default;
     }
 
-    // The fixed /root component can itself overlap a short value. Preserve it
-    // only on a route observed from the provider. Never exempt a dynamic task
-    // name, arbitrary output JSON, or the message following the generated label.
     internal Proof Verify(Route route, TextFilter filter, JsonElement item, bool historical = false)
     {
-        int? rootHits = filter.HandoffMatches("/root");
-        if (Field(item, "type") == "function_call")
-            return VerifyArguments(route, filter, item, rootHits);
-        if (Field(item, "type") == "function_call_output")
+        int? RootHits() => filter.HandoffMatches("/root");
+        return Field(item, "type") switch
         {
-            if (rootHits is not > 0 || Field(item, "call_id") is not { } call ||
-                Field(item, "output") is not { Length: < 640 } result ||
-                !result.StartsWith("{\"task_name\":\"/root/", StringComparison.Ordinal) ||
-                filter.HandoffMatches(result) != rootHits) return default;
-            lock (gate)
-                foreach (var (key, record) in receipts)
-                    if (key.Parent == route.Thread && key.Session == route.Session && key.Account == route.Account &&
-                        record.Method == "spawn_agent" && record.CallId == call && Current(record) &&
-                        result == "{\"task_name\":\"" + key.ChildPath + "\"}")
-                        return new(TaskResult: true);
-            return default;
-        }
+            "function_call" => VerifyArguments(route, filter, item, RootHits()),
+            "function_call_output" => VerifySpawnResult(route, filter, item, RootHits()),
+            "agent_message" => VerifyMessage(route, filter, item, RootHits(), historical),
+            _ => default
+        };
+    }
 
-        if (Field(item, "type") != "agent_message" ||
-            !CodexProtocol.IsGeneratedId("agent_message", "id", Field(item, "id") ?? "") ||
+    Proof VerifySpawnResult(Route route, TextFilter filter, JsonElement item, int? rootHits)
+    {
+        if (rootHits is not > 0 || Field(item, "call_id") is not { } call ||
+            Field(item, "output") is not { Length: < 640 } result ||
+            !result.StartsWith("{\"task_name\":\"/root/", StringComparison.Ordinal) ||
+            filter.HandoffMatches(result) != rootHits) return default;
+        lock (gate)
+            foreach (var (key, record) in receipts)
+                if (key.Parent == route.Thread && key.Session == route.Session && key.Account == route.Account &&
+                    record.Method == "spawn_agent" && record.CallId == call && Current(record) &&
+                    result == "{\"task_name\":\"" + key.ChildPath + "\"}")
+                    return new(TaskResult: true);
+        return default;
+    }
+
+    // Preserve the fixed /root component only on an observed route. Dynamic
+    // task names and the message following the label still need masking.
+    Proof VerifyMessage(Route route, TextFilter filter, JsonElement item, int? rootHits, bool historical)
+    {
+        if (!CodexProtocol.IsGeneratedId("agent_message", "id", Field(item, "id") ?? "") ||
             Field(item, "author") is not { } author || Field(item, "recipient") is not { } recipient ||
             !item.TryGetProperty("content", out var parts) || parts.ValueKind != JsonValueKind.Array ||
             parts.GetArrayLength() is not (1 or 2) || Field(parts[0], "type") != "input_text" ||

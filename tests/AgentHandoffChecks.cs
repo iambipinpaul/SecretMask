@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Security;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -49,6 +50,7 @@ internal static class AgentHandoffChecks
         var dir = Path.Combine(home, "chatgpt-state");
         using var identity = GatewayState.Load(dir);
         var settings = new Settings([file], false, 0, false, false, false, dir);
+        await CheckInterruptedHandoff(settings, identity, check);
         var transport = new Provider();
         using var client = new HttpClient(transport);
         var proxy = new Proxy(settings, client, identity);
@@ -69,16 +71,26 @@ internal static class AgentHandoffChecks
             req.Headers["Session-ID"] = session;
             req.Headers["Thread-ID"] = thread;
             if (parent != null) req.Headers["X-Codex-Parent-Thread-ID"] = parent;
-            ctx.Response.Body = new MemoryStream();
+            using var response = new MemoryStream();
+            ctx.Response.Body = response;
             int before = transport.Calls;
             var expected = transport.Response;
             await proxy.Handle(ctx);
             if (ctx.Response.StatusCode == transport.Status)
             {
-                if (transport.Calls != before + 1 || !((MemoryStream)ctx.Response.Body).ToArray().AsSpan()
+                if (transport.Calls != before + 1 || transport.AccountId != account ||
+                    transport.Target != "https://chatgpt.com/backend-api/codex" + route[3..])
+                    throw new Exception("Unexpected handoff route or account.");
+                if (!response.ToArray().AsSpan()
                     .SequenceEqual(Encoding.UTF8.GetBytes(expected))) throw new Exception("SSE relay changed fixture bytes");
             }
-            else if (transport.Calls != before) throw new Exception("Rejected handoff reached test provider");
+            else
+            {
+                if (transport.Calls != before) throw new Exception("Rejected handoff reached test provider");
+                var error = Encoding.UTF8.GetString(response.ToArray());
+                if (error.Contains(Password) || error.Contains("1438") || error.Contains(Payload))
+                    throw new Exception("Handoff rejection echoed sensitive input.");
+            }
             return ctx.Response.StatusCode;
         }
         async Task Offer(string events, string thread = Parent, string? parent = null)
@@ -113,6 +125,18 @@ internal static class AgentHandoffChecks
                 !transport.Body.Contains(Password) && !transport.Body.Contains("1438") && !transport.Body.Contains("encrypted_content"),
                 "all nine old replies retain only masked text, followed by the user turn");
         }
+        using var reopened = GatewayState.Load(dir);
+        proxy = new Proxy(settings, client, reopened);
+        var maskedReply = JsonSerializer.Serialize(new
+        {
+            type = "agent_message", id = "amsg_" + Child, author = "/root/review", recipient = "/root",
+            content = new[] { new { type = "input_text", text = "PIN [SECRET] and [SECRET]" } }
+        });
+        var expectedHistory = History(string.Join(",", Enumerable.Repeat(maskedReply, 9)));
+        check(await Send(nine, Parent, null) == 200 && transport.Body == expectedHistory,
+            "after restart all nine legacy replies resume as masked text with the user turn intact");
+        check(await Send(Body(Payload + "0abc", "/root", "/root/review"), Parent, null) == 422,
+            "resuming after restart cannot authorize the same unverified reply as a current handoff");
         check(await Send(History(legacy, userTurn.Replace("continue", Password)), Parent, null) == 200 &&
             !transport.Body.Contains(Password) && transport.Body.Contains("[SECRET]"), "new user prompt remains masked on legacy resume");
         check(await Send(oldChat, Parent, null) == 200 && await Send(Body(Payload, "/root", "/root/review"), Parent, null) == 422,
@@ -315,6 +339,72 @@ internal static class AgentHandoffChecks
         CheckSavedState(home, check);
     }
 
+    static async Task CheckInterruptedHandoff(Settings settings, GatewayState identity, Action<bool, string> check)
+    {
+        var transport = new RecordingHandler();
+        using var upstream = new HttpClient(transport);
+        await using var app = SecretMask.Program.Build(settings, upstream);
+        await app.StartAsync();
+        using var local = new HttpClient(new HttpClientHandler
+        {
+            UseProxy = false, AllowAutoRedirect = false,
+            ServerCertificateCustomValidationCallback = (_, cert, _, errors) =>
+                (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None &&
+                cert != null && cert.RawDataMemory.Span.SequenceEqual(identity.Certificate.RawDataMemory.Span)
+        }) { BaseAddress = new Uri(app.Urls.Single()), Timeout = TimeSpan.FromSeconds(10) };
+        local.DefaultRequestHeaders.Add(GatewayState.Header, "Bearer " +
+            File.ReadAllText(Path.Combine(settings.ChatGptState!, "gateway.key")).Trim());
+        local.DefaultRequestHeaders.Add("Authorization", "Bearer fictional");
+        local.DefaultRequestHeaders.Add("ChatGPT-Account-ID", Account);
+        local.DefaultRequestHeaders.Add("Session-ID", Parent);
+        local.DefaultRequestHeaders.Add("Thread-ID", Parent);
+
+        const string path = "/v1/responses";
+        static HttpRequestMessage Post(string json) => new(HttpMethod.Post, path)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        bool Sent(int calls, string body) => transport.Calls == calls && transport.Method == HttpMethod.Post &&
+            transport.Target == "https://chatgpt.com/backend-api/codex/responses" && transport.Body == body &&
+            transport.Auth == "Bearer fictional" && !transport.SentHeaders!.Contains(GatewayState.Header) &&
+            transport.SentHeaders.GetValues("ChatGPT-Account-ID").Single() == Account &&
+            transport.SentHeaders.GetValues("Session-ID").Single() == Parent &&
+            transport.SentHeaders.GetValues("Thread-ID").Single() == Parent;
+
+        // Keep these receipts distinct from the ordinary handoff fixtures.
+        string complete = Event(Payload + "DONE");
+        string pending = Payload + "ABCD";
+        // The second JSON object is complete, but its SSE delimiter never arrives.
+        using var start = Post("""{"stream":true,"input":"PIN 1438"}""");
+        await transport.CheckSse(local, start, Encoding.UTF8.GetBytes(complete + Event(pending)[..^2]), null, check);
+        check(Sent(1, """{"stream":true,"input":"PIN [SECRET]"}"""), "one masked parent request opens the ChatGPT stream");
+
+        string replay = Replay(complete);
+        using var retry = Post(replay);
+        using var accepted = await local.SendAsync(retry);
+        check(accepted.StatusCode == HttpStatusCode.OK && Sent(2, replay),
+            "the complete event before a disconnect authorizes exact replay");
+        using var child = Post(Body(pending));
+        child.Headers.Add("Thread-ID", Child);
+        child.Headers.Add("X-Codex-Parent-Thread-ID", Parent);
+        using var denied = await local.SendAsync(child);
+        string error = await denied.Content.ReadAsStringAsync();
+        check(denied.StatusCode == HttpStatusCode.UnprocessableEntity && transport.Calls == 2 &&
+            error.Contains("Nothing forwarded.") && !error.Contains(Password) && !error.Contains("1438"),
+            "a disconnected partial event grants no handoff receipt");
+
+        // On a clean retry the event boundary arrives in a later chunk.
+        using var resumed = Post("""{"stream":true,"input":"PIN 1438"}""");
+        string frame = Event(pending);
+        await transport.CheckSse(local, resumed, Encoding.UTF8.GetBytes(frame[..^2]), "\r\n"u8.ToArray(), check);
+        check(Sent(3, """{"stream":true,"input":"PIN [SECRET]"}"""), "one masked request reopens the ChatGPT stream");
+        using var final = Post(Replay(frame));
+        using var confirmed = await local.SendAsync(final);
+        check(confirmed.StatusCode == HttpStatusCode.OK && Sent(4, Replay(frame)),
+            "a split event permits exact replay once the delimiter arrives");
+        await app.StopAsync();
+    }
+
     static void CheckSavedState(string home, Action<bool, string> check)
     {
         var dir = Path.Combine(home, "receipt-state");
@@ -449,12 +539,17 @@ internal static class AgentHandoffChecks
     sealed class Provider : HttpMessageHandler
     {
         public int Calls;
+        public string? Target, AccountId;
         public string Response = "", Body = "";
         public string? MediaType = "text/event-stream";
         public int Status = 200;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
             Calls++;
+            if (req.Method != HttpMethod.Post || req.Headers.Authorization?.ToString() != "Bearer fictional" ||
+                req.Headers.Contains(GatewayState.Header)) throw new Exception("Unexpected handoff credentials.");
+            Target = req.RequestUri!.AbsoluteUri;
+            AccountId = req.Headers.GetValues("ChatGPT-Account-ID").Single();
             Body = await req.Content!.ReadAsStringAsync(ct);
             HttpContent content = MediaType == null
                 ? new ByteArrayContent(Encoding.UTF8.GetBytes(Response))
