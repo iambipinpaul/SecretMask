@@ -124,10 +124,15 @@ internal static class ChatGptChecks
                 {"input":[{"type":"function_call","name":"wait","call_id":"call_fixture",
                 "arguments":"{\"cell_id\":\"job\",\"yield_time_ms\":18000,\"max_tokens\":500}"}]}
                 """;
+            const string agentWait = """
+                {"input":[{"type":"function_call","name":"wait_agent","namespace":"collaboration",
+                "call_id":"call_fixture","arguments":"{\"timeout_ms\":18000}"}]}
+                """;
             if (scenario.Block)
             {
                 File.WriteAllText(file, """{"Pin":180}""");
                 await Deny("a timer collision alone in block mode", body: timedCall, status: 403);
+                await Deny("an agent timeout in block mode", body: agentWait, status: 403);
                 await app.StopAsync();
                 continue;
             }
@@ -354,6 +359,18 @@ internal static class ChatGptChecks
                         timedCall.Replace("max_tokens", "pin").Replace("500", "180"), status: 422);
                     await Deny("unrecognized tool with matching timer on " + route, route,
                         timedCall.Replace("wait", "extension"), status: 422);
+                    using var agentReply = await Call(route, agentWait);
+                    using var agentBody = JsonDocument.Parse(transport.Body);
+                    var agentItem = agentBody.RootElement.GetProperty("input")[0];
+                    check(agentReply.IsSuccessStatusCode && transport.Calls == before + 2 &&
+                        agentItem.GetProperty("arguments").ValueEquals("{}") && !transport.Body.Contains("180") &&
+                        agentItem.GetProperty("namespace").ValueEquals("collaboration") &&
+                        agentItem.GetProperty("call_id").ValueEquals("call_fixture"),
+                        "forward the same agent wait without the protected digits on " + route);
+                    await Deny("matching number under an unknown namespace on " + route, route,
+                        agentWait.Replace("collaboration", "mcp__agent"), status: 422);
+                    await Deny("numeric data in an agent wait on " + route, route,
+                        agentWait.Replace("timeout_ms", "pin"), status: 422);
                 }
                 const string turn = """
                     {

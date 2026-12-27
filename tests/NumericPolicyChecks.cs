@@ -79,6 +79,7 @@ internal static class NumericPolicyChecks
         }
         var namespaced = new { type = "function_call", @namespace = "functions", name = "wait", arguments = wait };
         check(filter.Filter(Input(namespaced), codex: true).Matches == 1, "explicit functions namespace");
+        ReplayChecks(check);
         var metadata = new { create_time = 1730000000.452, note = "4", duration = 1 };
         foreach (string type in new[] { "message", "reasoning", "function_call", "function_call_output",
             "custom_tool_call", "custom_tool_call_output" })
@@ -132,5 +133,133 @@ internal static class NumericPolicyChecks
         Reject("local action", Input(new { type = "local_shell_call", action = new { timeout_ms = 400 } }));
         Reject("API-key mode has no timestamp exception", Input(new { type = "message",
             internal_chat_message_metadata_passthrough = metadata }), codex: false);
+    }
+
+    static void ReplayChecks(Action<bool, string> check)
+    {
+        var filter = new TextFilter(["4", "demo-password"]);
+        static byte[] Input(object item) => JsonSerializer.SerializeToUtf8Bytes(new { input = new[] { item } });
+        static byte[] Call(string ns, string name, string arguments) =>
+            Input(new { type = "function_call", @namespace = ns, name, arguments, call_id = "call_example" });
+        static string Arguments(Filtered result)
+        {
+            using var doc = JsonDocument.Parse(result.Body);
+            return doc.RootElement.GetProperty("input")[0].GetProperty("arguments").GetString()!;
+        }
+        void Blocked(string label, byte[] input)
+        {
+            try { filter.Filter(input, codex: true); }
+            catch (UnsafePayload e) when (e.Reason == Rejection.NumericValue) { check(true, label); return; }
+            check(false, label);
+        }
+
+        const string timer = """{"timeout_ms":45000}""";
+        const string targets = """{"targets":["job"],"timeout_ms":45000}""";
+        foreach (var (ns, name, args, expected) in new[]
+        {
+            ("collaboration", "wait_agent", timer, "{}"),
+            ("multi_agent_v1", "wait_agent", targets, """{"targets":["job"]}"""),
+            ("", "wait", """{"cell_id":"job","yield_time_ms":45000}""", """{"cell_id":"job"}"""),
+            ("functions", "exec_command", """{"cmd":"pwd","timeout_ms":45000}""", """{"cmd":"pwd"}"""),
+            ("codex_tui", "wait_threads", """{"targets":[{"threadId":"job"}],"timeoutMs":45000}""",
+                """{"targets":[{"threadId":"job"}]}"""),
+            ("codex_tui", "list_threads", """{"limit":4}""", "{}"),
+            ("codex_tui", "list_archived_threads", """{"limit":4}""", "{}"),
+            ("codex_tui", "read_thread", """{"threadId":"job","turnLimit":4,"maxOutputCharsPerItem":100}""",
+                """{"threadId":"job","maxOutputCharsPerItem":100}"""),
+            ("history", "list_windows", """{"limit":4}""", "{}"),
+            ("history", "list_items", """{"max_chars_per_item":400}""", "{}"),
+            ("history", "read_item", """{"item_id":"item","window_id":"win","limit_chars":400}""",
+                """{"item_id":"item","window_id":"win"}"""),
+            ("history", "search_contents", """{"query":"hello","limit":4}""", """{"query":"hello"}"""),
+            ("notes", "search_contents", """{"query":"x","max_files":4}""", """{"query":"x"}"""),
+            ("notes", "read_file", """{"path":"log","start_line":4,"stop_line":10}""", """{"path":"log","stop_line":10}"""),
+            ("notes", "list_files_by_prefix", """{"max_results":4}""", "{}"),
+            ("memories", "list", """{"max_results":4}""", "{}"),
+            ("memories", "search", """{"queries":["hello"],"context_lines":4}""", """{"queries":["hello"]}"""),
+            ("memories", "read", """{"path":"note","max_lines":4}""", """{"path":"note"}""")
+        })
+        {
+            var body = Call(ns, name, args);
+            var result = filter.Filter(body, codex: true);
+            check(result.Matches == 1 && Arguments(result) == expected &&
+                filter.Filter(result.Body, codex: true).Body.SequenceEqual(result.Body),
+                $"omit one matching history control and keep replay stable for {ns}.{name}");
+            var clean = Call(ns, name, args.Replace('4', '5'));
+            check(filter.Filter(clean, codex: true).Body.SequenceEqual(clean), $"unchanged clean replay for {ns}.{name}");
+        }
+
+        var exact = new TextFilter(["45000"]);
+        var dotted = Input(new { type = "function_call", name = "collaboration.wait_agent", arguments = timer });
+        check(Arguments(filter.Filter(dotted, codex: true)) == "{}", "dotted collaboration replay");
+        check(Arguments(exact.Filter(Call("collaboration", "wait_agent", timer), codex: true)) == "{}",
+            "even an exact match is removed from the timer");
+        var mixed = Input(new { type = "message", role = "user", content = "45000" });
+        check(Encoding.UTF8.GetString(exact.Filter(mixed, codex: true).Body).Contains("\"[SECRET]\""),
+            "standalone digits in a prompt are still protected");
+        var command = Call("functions", "exec_command", """{"cmd":"echo 4 demo-password","timeout_ms":45000}""");
+        check(Arguments(filter.Filter(command, codex: true)) == """{"cmd":"echo [SECRET] [SECRET]"}""",
+            "timeout removal does not skip command masking");
+
+        foreach (var (ns, name, args) in new[]
+        {
+            ("collaboration", "wait_agent", """{"timeout_ms":45000,"pin":4}"""),
+            ("collaboration", "wait_agent", """{"data":{"timeout_ms":45000}}"""),
+            ("collaboration", "wait_agent", """{"timeout_ms":-4}"""),
+            ("collaboration", "wait_agent", """{"timeout_ms":4.5}"""),
+            ("multi_agent_v1", "wait_agent", timer),
+            ("multi_agent_v1", "wait_agent", """{"targets":[],"timeout_ms":45000}"""),
+            ("multi_agent_v1", "wait_agent", """{"targets":[true],"timeout_ms":45000}"""),
+            ("collaboration", "send_message", timer),
+            ("Collaboration", "wait_agent", timer),
+            ("mcp__untrusted", "wait_agent", timer),
+            ("custom", "wait_agent", timer),
+            ("functions", "exec_command", timer),
+            ("goals", "create_goal", """{"objective":"work","token_budget":4}"""),
+            ("clock", "sleep", """{"duration_ms":4}"""),
+            ("mcp__cua_repl", "js", """{"code":"undefined","timeout_ms":45000}"""),
+            ("mcp__node_repl", "js", """{"code":"undefined","timeout_ms":45000}"""),
+            ("codex_settings", "update", """{"max_concurrent_subagents":4}"""),
+            ("image_gen", "imagegen", """{"prompt":"x","num_last_images_to_include":4}"""),
+            ("web", "run", """{"open":[{"ref_id":"page","lineno":4}]}"""),
+            ("codex_tui", "read_thread", """{"turnLimit":4}"""),
+            ("codex_tui", "read_thread", """{"threadId":"job","turnLimit":14}"""),
+            ("codex_tui", "list_threads", """{"limit":54}"""),
+            ("codex_tui", "wait_threads", """{"targets":[{"threadId":"job"}],"timeoutMs":140000}"""),
+            ("codex_tui", "wait_threads", """{"targets":[{}],"timeoutMs":4}"""),
+            ("memories", "read", """{"path":"note","pin":4}"""),
+            ("history", "read_item", """{"limit_chars":4}""")
+        })
+            Blocked($"protected argument in {ns}.{name}", Call(ns, name, args));
+
+        static byte[] Search(string execution, object arguments) =>
+            Input(new { type = "tool_search_call", execution, call_id = "call_example", arguments });
+        var search = Search("client", new { query = "demo-password", limit = 4 });
+        var cleaned = filter.Filter(search, codex: true);
+        using var parsed = JsonDocument.Parse(cleaned.Body);
+        check(cleaned.Matches == 2 && parsed.RootElement.GetProperty("input")[0].GetProperty("arguments")
+            .GetRawText() == """{"query":"[SECRET]"}""", "client search omits only its optional result limit");
+        Blocked("server search", Search("server", new { query = "test", limit = 4 }));
+        Blocked("search without required query", Search("client", new { limit = 4 }));
+        Blocked("search nested data", Search("client", new { query = "test", data = new { limit = 4 } }));
+        Blocked("search sibling PIN", Search("client", new { query = "test", limit = 4, pin = 4 }));
+        var custom = new TextFilter(["4"], agentNamespace: "custom");
+        check(Arguments(custom.Filter(Call("custom", "wait_agent", timer), codex: true)) == "{}",
+            "configured V2 alias only omits the wait timeout");
+        foreach (var invalid in new[] { "", "--help", "functions", "multi_agent_v1", "mcp__agent", "MCP__agent",
+            "a.b", "a b", new string('a', 65) })
+        {
+            try { Settings.Parse(["--chatgpt", "--state-dir", ".", "--discover", "--agent-namespace", invalid]); }
+            catch (ArgumentException) { check(true, "reject invalid or reserved agent namespace"); continue; }
+            check(false, "accepted a reserved agent namespace");
+        }
+        foreach (var bad in new[] { Call("custom", "exec_command", """{"cmd":"pwd","timeout_ms":45000}"""),
+            Call("custom", "wait_agent", """{"timeout_ms":45000,"pin":4}"""),
+            Call("collaboration", "wait_agent", """{"timeout_ms":45000,"other":"not a wait"}""") })
+        {
+            try { custom.Filter(bad, codex: true); }
+            catch (UnsafePayload e) when (e.Reason == Rejection.NumericValue) { check(true, "strict alias scope"); continue; }
+            check(false, "unexpected authorization by alias");
+        }
     }
 }
