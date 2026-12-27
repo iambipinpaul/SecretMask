@@ -6,14 +6,25 @@ Install the [public Feature](https://github.com/iambipinpaul/SecretMask/pkgs/con
 
 ## Start with preview
 
-Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container when changing versions or modes. Use a non-root development user under `/home` on Ubuntu 24.04 or 26.04, or Debian 12 or 13, on Linux x64 or Arm64.
+This complete `.devcontainer/devcontainer.json` shows all eight defaults. You can replace the Feature options with `{}` for the same offline preview.
+
+Use a non-root development user under `/home` on Ubuntu 24.04 or 26.04, or Debian 12 or 13, on Linux x64 or Arm64. Rebuild the container when changing versions or options.
 
 ```json
 {
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1": {}
+    "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1": {
+      "mode": "preview",
+      "configureCodex": true,
+      "allowEmptySecrets": true,
+      "allowRemovedSecretFiles": true,
+      "nativeAot": false,
+      "smartMatching": false,
+      "smartKeys": "",
+      "agentNamespace": ""
+    }
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {

@@ -5,15 +5,21 @@ cd "$(dirname "$0")/.."
 script=$PWD/features/check-release.sh
 manifest=features/src/secretmask/devcontainer-feature.json
 
-# The README must show every default and match the .NET preview we install in CI.
-awk '/^```json$/ {show=1; next} show && /^```$/ {exit} show' README.md |
-    jq -er --slurpfile manifest "$manifest" --slurpfile scenarios features/test/secretmask/scenarios.json '
+# Check both quickstarts against the configurations we install in CI.
+first_example() {
+    awk '/^```json$/ {show=1; next} show && /^```$/ {exit} show' "$1"
+}
+first_example features/README.md |
+    jq -er --argjson live "$(first_example README.md)" \
+        --slurpfile manifest "$manifest" --slurpfile scenarios features/test/secretmask/scenarios.json '
         ($manifest[0].options | map_values(.default)) as $defaults |
         $scenarios[0].resolute_preview as $preview |
         "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1" as $ref |
-        if .features != { ($ref): $defaults } then error("README must show the public Feature with all default values")
-        elif . != ($preview | .features = { ($ref): .features.secretmask }) then error("README differs from the .NET preview scenario")
-        else "README defaults and .NET preview match" end'
+        if $live != {features: {($ref): {mode: "live", nativeAot: true}}} then error("Expected the minimal live Native AOT example")
+        elif ($defaults + $live.features[$ref]) != ($defaults + $scenarios[0].aot_resolute_live.features.secretmask) then error("README differs from the live scenario")
+        elif .features != { ($ref): $defaults } then error("Feature guide must show all default values")
+        elif . != ($preview | .features = { ($ref): .features.secretmask }) then error("Feature guide differs from the .NET preview scenario")
+        else "Live and preview examples match the container tests" end'
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

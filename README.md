@@ -9,36 +9,22 @@ Mask **.NET User Secrets** and **Aspire development secrets** in Codex requests 
 
 ## Add to your Dev Container
 
-Paste this into a new `.devcontainer/devcontainer.json` and rebuild. It shows **all eight defaults**. No registry login required.
+Merge this into your existing `.devcontainer/devcontainer.json` and rebuild. No registry login required.
 
-Already have a container? Keep your [supported image and non-root user](features/README.md#start-with-preview) and merge the Feature and startup settings below.
+**Live mode** forwards filtered requests to OpenAI, even if no secrets are loaded. For a complete configuration that stays offline, see [Start with preview](features/README.md#start-with-preview).
 
 ```json
 {
-  "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
-  "remoteUser": "vscode",
   "features": {
     "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1": {
-      "mode": "preview",
-      "configureCodex": true,
-      "allowEmptySecrets": true,
-      "allowRemovedSecretFiles": true,
-      "nativeAot": false,
-      "smartMatching": false,
-      "smartKeys": "",
-      "agentNamespace": ""
+      "mode": "live",
+      "nativeAot": true
     }
-  },
-  "waitFor": "postStartCommand",
-  "portsAttributes": {
-    "5279": { "onAutoForward": "ignore" }
   }
 }
 ```
 
-**Preview first.** Run `secretmask-gateway status` inside the container. Expect `SecretMask preview healthy`. Preview uses fictional secrets and sends no model requests upstream.
-
-**[Go live](features/README.md#use-live-mode).** Change `"mode": "preview"` to `"mode": "live"` and rebuild. Install Codex separately, sign in with ChatGPT and verify your stores are available inside the container. Keep port `5279` private.
+[Set up Codex and your secret stores](features/README.md#use-live-mode) inside the container. Keep port `5279` private. Run `secretmask-gateway status` and check for `SecretMask live healthy` and any empty-store warnings.
 
 ## Feature options
 
