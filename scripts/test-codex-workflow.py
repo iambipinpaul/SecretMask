@@ -101,7 +101,8 @@ def check(binary, root):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     with subprocess.Popen([binary, "--preview", "--chatgpt", "--state-dir", state,
-                           "--discover", "--smart-keys", "Mode", "--port", str(port)], cwd=root, env=env,
+                           "--discover", "--smart-keys", "Mode", "--agent-namespace", "team_agents",
+                           "--port", str(port)], cwd=root, env=env,
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as proc:
         try:
             def post(items, route="/v1/responses", raw=None):
@@ -169,6 +170,16 @@ def check(binary, root):
                 assert status == 200 and data["matches"] == 3 and not data["forwarded"]
                 assert post([dict(wait, name="other")], route)[0] == 422
                 assert post([wait, dict(result, output={"pin": 180})], route)[0] == 422
+                for ns in ("collaboration", "multi_agent_v1", "team_agents"):
+                    args = {"timeout_ms": 18000}
+                    if ns == "multi_agent_v1":
+                        args["targets"] = ["reviewer"]
+                    agent = dict(wait, name="wait_agent", namespace=ns, arguments=json.dumps(args))
+                    status, data = post([agent, result], route)
+                    assert status == 200 and data["matches"] == 3 and not data["forwarded"]
+                    assert post([dict(agent, namespace="mcp__third_party")], route)[0] == 422
+                    assert post([agent, dict(result, output={"pin": 180})], route)[0] == 422
+            print("PASS  Codex V1, V2 and configured wait timeouts, unknown namespaces and PINs")
             print("PASS  replayed waits and timestamps, blocked numeric credentials on both routes")
 
             def parallel(i):

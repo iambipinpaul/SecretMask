@@ -135,7 +135,17 @@ The gateway holds up to 1,024 handoff records in memory for two hours each. Reco
 
 Codex sends earlier tool calls again when you continue a chat or compact its history. Suppose a stored PIN is `180` and a past `wait` call contains `{"cell_id":"job","yield_time_ms":18000}`. SecretMask sends `{"cell_id":"job"}` for that call. It leaves the local transcript alone. Each omitted value counts as a match, so block mode still stops the request.
 
-This applies only to matching optional timers and token limits in the serialized arguments of recognized `wait`, `wait_agent`, `exec_command`, `write_stdin`, `shell` and `shell_command` calls, and to `create_time` in a recognized input item's internal metadata. Unmatched values stay in place. A PIN in text becomes `[SECRET]`. A matching JSON number in a required argument, nested data, a structured tool result or a proposed approval action still stops the request with HTTP 422.
+Only [reviewed controls](src/ReplayControls.cs) in Codex history can be omitted. The gateway checks the tool, namespace, field, numeric type and required context. Unmatched numbers stay in place. No setting treats standalone digits as public.
+
+| Location | Handling on a match |
+| --- | --- |
+| `collaboration.wait_agent` or `multi_agent_v1.wait_agent` | Omit the optional timeout. Keep the V1 targets and call reference. |
+| Built-in shell and wait calls, client tool search, and selected thread, history, note and memory tools | Omit the matching optional timer, token limit, page size or position. |
+| Recognized item metadata | Omit a matching creation timestamp. |
+| Prompt, command string or text result | Replace matching text with `[SECRET]`. |
+| Required numbers, goal budgets, unknown tools, nested numeric data, structured results or approval actions | Block unsafe numeric matches locally. |
+
+Standard namespaces work automatically. If you changed Codex's V2 agent namespace, pass `--agent-namespace team_agents` to the ChatGPT gateway using your own trusted name. This only enables timeout omission for that namespace's `wait_agent` calls. Ad hoc tool declarations cannot grant exceptions. MCP tools and required fields such as `clock.sleep.duration_ms` remain strict.
 
 ### Permissions and model switching
 
@@ -275,6 +285,8 @@ For the optional app-server test, use a trusted Linux Dev Container with a stand
 ```sh
 bash scripts/codex-modes/run.sh "$CONTAINER_NAME"
 ```
+
+The [Codex tool compatibility workflow](.github/workflows/codex-tools.yml) compares the latest stable upstream source tree with the reviewed revision on pull requests, weekly and on manual runs. It flags added, removed and changed files for review, including changes unrelated to schemas. It never imports new exceptions. Inspect the tool definitions, replay the affected workflows and update the reviewed revision only after checking them.
 
 When reviewing a Codex update, compare both files from the same trusted release against SecretMask's catalog. This offline check reports new or retired prefixes and model names for manual review. It never modifies the gateway rules. Run the masking tests separately to verify ID shapes and content handling.
 

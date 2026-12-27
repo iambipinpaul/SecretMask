@@ -57,6 +57,12 @@ PY
         fi ;;
     *) fail 'smartMatching must be a boolean.' ;;
 esac
+agent_namespace=${AGENTNAMESPACE-}
+case "$agent_namespace" in
+    -*|*[!a-zA-Z0-9_-]*|mcp|[mM][cC][pP]__*|functions|multi_agent_v1|clock|codex_tui|web|history|notes|memories|goals|permissions|codex_settings)
+        fail 'Invalid or reserved agentNamespace.' ;;
+esac
+[ "${#agent_namespace}" -le 64 ] || fail 'agentNamespace exceeds 64 characters.'
 dest=/usr/local/share/secretmask
 install -d -m 0755 "$dest" /usr/local/bin
 install -m 0755 "$binary" /usr/local/bin/secretmask
@@ -64,6 +70,7 @@ install -m 0755 gateway.sh /usr/local/bin/secretmask-gateway
 ln -sfn secretmask-gateway /usr/local/bin/secretmask-preview
 install -m 0644 demo.json smart-demo.json verify.py checksums.txt "$dest/"
 printf '%s\n' "$keys" > "$dest/smart-keys"
+printf '%s\n' "$agent_namespace" > "$dest/agent-namespace"
 printf '%s\n' "${MODE-preview}" > "$dest/mode"
 printf '%s\n' "${ALLOWEMPTYSECRETS-true}" > "$dest/allow-empty-secrets"
 printf '%s\n' "${ALLOWREMOVEDSECRETFILES-true}" > "$dest/allow-removed-secret-files"

@@ -17,7 +17,7 @@ Merge the Feature into `.devcontainer/devcontainer.json`. Rebuild the container 
   "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
   "remoteUser": "vscode",
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.13": {}
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.14": {}
   },
   "waitFor": "postStartCommand",
   "portsAttributes": {
@@ -42,7 +42,7 @@ Replace the previous Feature entry and rebuild the container. The following exam
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.13": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.14": {
       "mode": "live",
       "configureCodex": true
     }
@@ -105,7 +105,7 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 ```json
 {
   "features": {
-    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.13": {
+    "ghcr.io/iambipinpaul/secretmask/secretmask:0.1.14": {
       "nativeAot": true
     }
   }
@@ -114,11 +114,15 @@ The default is the existing self-contained .NET build. To use Native AOT, add `"
 
 Both builds support preview, live forwarding, and manual or automatic Codex setup. Keep your existing `mode` and `configureCodex` values when switching. The package contains both builds for Linux x64 and Arm64. Installation checks and copies only the selected binary. If that binary is unavailable or damaged, installation fails.
 
-To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the previous release, pin the full `:0.1.11` tag. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
+To switch back, set `nativeAot` to `false` or omit it and rebuild. To keep the previous release, pin the full `:0.1.13` tag. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
 
 ## Upgrading
 
 Before rebuilding, make sure you can restore any stores that exist only inside the current container. Changing the Feature version does not copy them. Keep your existing `mode` and `configureCodex` options.
+
+Version 0.1.14 fixes HTTP 422 when a stored number overlaps an optional timeout in a replayed `collaboration.wait_agent` or `multi_agent_v1.wait_agent` call. Retry the same chat after upgrading. Standalone numeric secrets stay protected. See [numbers in Codex history](../README.md#numbers-in-codex-history).
+
+Leave `agentNamespace` empty for standard Codex. If you configured a custom Codex V2 tool namespace, set this Feature option to the same trusted name, for example `"agentNamespace": "team_agents"`. It applies only to the optional timeout on replayed V2 waits. It does not edit Codex settings or enable custom encrypted handoffs.
 
 Version 0.1.13 keeps [Codex prompt caching](../README.md#codex-prompt-caching) working when a short stored value overlaps a generated session or thread ID. It works automatically in live masking mode. A conversation that switches to a replacement ID may need to warm the cache again.
 

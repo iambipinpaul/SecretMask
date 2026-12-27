@@ -38,7 +38,7 @@ internal sealed class SecretIndex(Settings settings)
                 eligible.ExceptWith(next);
                 if (next.Count + eligible.Count > 16_384 || next.Concat(eligible).Sum(x => (long)x.Length) > 4_194_304)
                     throw new InvalidDataException("Secret index exceeds local limits.");
-                var filter = new TextFilter(next.Concat(eligible), eligible);
+                var filter = new TextFilter(next.Concat(eligible), eligible, settings.AgentNamespace);
                 strict.UnionWith(read.Strict);
                 smart.UnionWith(read.Smart);
                 current = filter;
@@ -63,10 +63,12 @@ internal sealed class TextFilter
     readonly HashSet<string> shortTerms;
     readonly Dictionary<char, string[]> byFirst;
     readonly IReadOnlySet<string>? smart;
+    readonly string? agentNamespace;
     public bool HasShortValues { get; }
 
-    public TextFilter(IEnumerable<string> literals, IReadOnlySet<string>? smart = null)
+    public TextFilter(IEnumerable<string> literals, IReadOnlySet<string>? smart = null, string? agentNamespace = null)
     {
+        this.agentNamespace = agentNamespace;
         this.smart = smart?.Count > 0 ? smart : null;
         // A file displayed in a tool result may contain JSON escapes inside a text field.
         var terms = new HashSet<string>(StringComparer.Ordinal);
@@ -409,10 +411,10 @@ internal sealed class TextFilter
         };
     }
 
-    static bool OptionalNumber(bool codex, Part part, JsonElement call, JsonElement item, JsonProperty field)
+    bool OptionalNumber(bool codex, Part part, JsonElement call, JsonElement item, JsonProperty field)
     {
         if (call.ValueKind == JsonValueKind.Object)
-            return CodexProtocol.IsOptionalCallNumber(call, item, field);
+            return ReplayControls.CanOmit(call, item, field, agentNamespace);
         // Client-supplied creation times can have fractional seconds.
         return codex && part == Part.ItemMetadata && field.NameEquals("create_time") &&
             field.Value.TryGetDouble(out double timestamp) && double.IsFinite(timestamp) && timestamp >= 0;
@@ -469,9 +471,15 @@ internal sealed class TextFilter
                         continue;
                     }
                     if (codex && WriteControl(item, p, part, kind, writer, ref matches)) continue;
-                    if (p.Value.ValueKind == JsonValueKind.Number && OptionalNumber(codex, part, call, item, p) &&
-                        Contains(p.Value.GetRawText()))
+                    if (p.Value.ValueKind == JsonValueKind.Number)
                     {
+                        if (!Contains(p.Value.GetRawText()))
+                        {
+                            p.WriteTo(writer);
+                            continue;
+                        }
+                        if (!OptionalNumber(codex, part, call, item, p))
+                            throw new UnsafePayload(Rejection.NumericValue);
                         RecordMatch(ref matches);
                         continue;
                     }
@@ -484,7 +492,11 @@ internal sealed class TextFilter
                         var child = Child(part, item, p);
                         bool smartChild = allowSmart &&
                             (child is not (Part.Content or Part.ChatContent) || IsProse(part, item, p.Name));
-                        Write(p.Value, writer, ref matches, child, codex, smartChild, verify: verify, verified: verified);
+                        // Only the direct arguments object gets search's numeric policy.
+                        bool search = kind == "tool_search_call" && p.NameEquals("arguments") &&
+                            p.Value.ValueKind == JsonValueKind.Object;
+                        Write(p.Value, writer, ref matches, child, codex, smartChild, call: search ? item : default,
+                            verify: verify, verified: verified);
                     }
                     if (codex && before != matches && (part == Part.Reasoning && p.Name is "context" or "effort" or "summary"
                         || part == Part.TextOptions && p.Name == "verbosity"

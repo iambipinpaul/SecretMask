@@ -34,6 +34,10 @@ case "$mode" in
     ;;
   *) fail 'Unknown gateway mode. Rebuild the container.' ;;
 esac
+if [[ -s "$assets/agent-namespace" ]]; then
+    agent_namespace=$(cat "$assets/agent-namespace")
+    if [[ -n "$agent_namespace" ]]; then options+=(--agent-namespace "$agent_namespace"); fi
+fi
 smart_keys=$(cat "$assets/smart-keys")
 if [[ -n "$smart_keys" ]]; then
     options+=(--smart-keys "$smart_keys")

@@ -4,7 +4,7 @@ namespace SecretMask;
 
 internal sealed record Settings(string[] Files, bool Discover, int Port, bool Preview, bool Block, bool MaskAnthropic,
     string? ChatGptState = null, bool WaitForSecrets = false, IReadOnlySet<string>? SmartKeys = null,
-    bool AllowEmptySecrets = false, bool AllowRemovedSecretFiles = false)
+    bool AllowEmptySecrets = false, bool AllowRemovedSecretFiles = false, string? AgentNamespace = null)
 {
     public bool ChatGpt => ChatGptState != null;
 
@@ -13,6 +13,7 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
         var files = new List<string>();
         IReadOnlySet<string>? smartKeys = null;
         string? state = null;
+        string? agentNamespace = null;
         int port = 0;
         bool chatGpt = false, waitForSecrets = false, allowEmptySecrets = false, allowRemovedSecretFiles = false;
         bool discover = false, preview = false, block = false, maskAnthropic = false;
@@ -29,6 +30,9 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
                 case "--allow-empty-secrets": allowEmptySecrets = true; break;
                 case "--allow-removed-secret-files": allowRemovedSecretFiles = true; break;
                 case "--chatgpt": chatGpt = true; break;
+                case "--agent-namespace" when agentNamespace == null && i + 1 < args.Length:
+                    agentNamespace = args[++i];
+                    break;
                 case "--state-dir" when i + 1 < args.Length: state = Path.GetFullPath(args[++i]); break;
                 case "--port" when i + 1 < args.Length && int.TryParse(args[++i], out port) && port is >= 1 and <= 65535: break;
                 case "--preview": preview = true; break;
@@ -39,10 +43,12 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
         }
         if ((waitForSecrets || allowEmptySecrets || allowRemovedSecretFiles) &&
             (!chatGpt || !discover || preview || files.Count > 0)) throw new ArgumentException();
+        if (agentNamespace != null && (!chatGpt || !ReplayControls.ValidAlias(agentNamespace)))
+            throw new ArgumentException();
         if ((!discover && files.Count == 0) || (block && maskAnthropic) ||
             chatGpt != (state != null) || (chatGpt && maskAnthropic)) throw new ArgumentException();
         return new(files.ToArray(), discover, port == 0 ? (chatGpt ? 5279 : 5278) : port,
-            preview, block, maskAnthropic, state, waitForSecrets, smartKeys, allowEmptySecrets, allowRemovedSecretFiles);
+            preview, block, maskAnthropic, state, waitForSecrets, smartKeys, allowEmptySecrets, allowRemovedSecretFiles, agentNamespace);
     }
 }
 
@@ -53,8 +59,9 @@ internal static class Program
         secretmask (--file PATH ... | --discover) [--preview] [--port 5278] [--block | --mask-anthropic] [--smart-keys PATHS]
         secretmask init --state-dir DIR
         secretmask codex-config --state-dir DIR [--port 5279]
-        secretmask --chatgpt --state-dir DIR (--file PATH ... | --discover) [--preview] [--port 5279] [--block] [--smart-keys PATHS]
+        secretmask --chatgpt --state-dir DIR (--file PATH ... | --discover) [--preview] [--port 5279] [--block] [--smart-keys PATHS] [--agent-namespace NAME]
         --chatgpt          HTTPS gateway for ChatGPT-authenticated Codex. Requires initialized state.
+        --agent-namespace NAME  Additional trusted Codex V2 namespace for replayed wait_agent timeouts only.
         --file PATH        Read one trusted JSON file. Repeat for more files.
         --discover         Include this user's .NET and Aspire Development secret stores across projects.
         --smart-keys PATHS Opt in for comma-separated public setting paths (e.g. Display:Mode,UI:Theme).

@@ -81,38 +81,6 @@ internal static class CodexProtocol
     public static bool IsInputType(string value) => Describe(value) is not null;
     public static bool IsReplayItem(string? kind) => Describe(kind)?.Replay == true;
 
-    // These controls describe a past function call. A collision means omit the
-    // control from replay, never allow the original digits through or invent a value.
-    public static bool IsOptionalCallNumber(JsonElement call, JsonElement args, JsonProperty field)
-    {
-        if (field.Name is not ("yield_time_ms" or "timeout_ms" or "max_tokens" or "max_output_tokens") ||
-            !field.Value.TryGetInt32(out int value) || value < 0 ||
-            !call.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String)
-            return false;
-
-        string tool = name.GetString()!;
-        if (call.TryGetProperty("namespace", out var ns))
-        {
-            if (ns.ValueKind != JsonValueKind.String || !ns.ValueEquals("functions")) return false;
-        }
-        else if (tool.StartsWith("functions.", StringComparison.Ordinal))
-            tool = tool["functions.".Length..];
-
-        bool Has(string key, JsonValueKind kind) => args.TryGetProperty(key, out var arg) && arg.ValueKind == kind;
-        return (tool, field.Name) switch
-        {
-            ("wait", "yield_time_ms") => value is > 0 and <= 300_000 && Has("cell_id", JsonValueKind.String),
-            ("wait", "max_tokens") => value > 0 && Has("cell_id", JsonValueKind.String),
-            ("wait", "timeout_ms") => value > 0 && Has("ids", JsonValueKind.Array),
-            ("wait_agent", "timeout_ms") => value > 0,
-            ("exec_command", "yield_time_ms" or "max_output_tokens") => Has("cmd", JsonValueKind.String),
-            ("write_stdin", "yield_time_ms" or "max_output_tokens") => Has("session_id", JsonValueKind.Number),
-            ("shell", "timeout_ms") => value > 0 && Has("command", JsonValueKind.Array),
-            ("shell_command", "timeout_ms") => value > 0 && Has("command", JsonValueKind.String),
-            _ => false
-        };
-    }
-
     public static bool IsOptionalMessageId(string? kind, JsonElement item, string value) =>
         value.StartsWith("msg_", StringComparison.Ordinal) &&
         (Describe(kind)?.Shape == IdShape.Optional ||

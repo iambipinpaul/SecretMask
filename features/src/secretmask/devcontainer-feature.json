@@ -1,6 +1,6 @@
 {
   "id": "secretmask",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "name": "SecretMask for Codex",
   "description": "Start a loopback HTTPS gateway for Codex. Offline preview is the default.",
   "options": {
@@ -34,6 +34,11 @@
       "type": "string",
       "default": "",
       "description": "Comma-separated configuration paths such as Display:Mode,UI:Theme. Never enter secret values here. An empty list keeps strict matching."
+    },
+    "agentNamespace": {
+      "type": "string",
+      "default": "",
+      "description": "Extra trusted Codex V2 namespace for replayed wait_agent timeouts. Leave empty for the built-in namespaces. Does not configure Codex or trust MCP tools."
     },
     "configureCodex": {
       "type": "boolean",
