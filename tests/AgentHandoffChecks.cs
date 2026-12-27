@@ -89,11 +89,69 @@ internal static class AgentHandoffChecks
             transport.Response = "";
         }
 
+        const string userTurn = """{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}""";
+        static string Received(string value)
+        {
+            using var doc = JsonDocument.Parse(Body(value, "/root", "/root/review"));
+            return doc.RootElement.GetProperty("input")[0].GetRawText();
+        }
+        static string History(string item, string user = userTurn) => "{\"input\":[" + item + "," + user + "]}";
+        string legacy = Received(Payload).Replace("PIN 1438 and " + Password, "review complete");
+        var oldChat = History(legacy);
+        check(await Send(oldChat, Parent, null) == 200 && !transport.Body.Contains(Payload) &&
+            !transport.Body.Contains("encrypted_content") && transport.Body.Contains("review complete"),
+            "old parent history omits the opaque part even when it is the only match");
+        var nine = History(string.Join(",", Enumerable.Range(0, 9).Select(n => Received(Payload + n + "abc"))));
+        foreach (var endpoint in new[] { "/v1/responses", "/v1/responses/compact" })
+        {
+            check(await Send(nine, Parent, null, route: endpoint) == 200, "older multi-reviewer history resumes at " + endpoint);
+            using var sent = JsonDocument.Parse(transport.Body);
+            var items = sent.RootElement.GetProperty("input");
+            check(items.GetArrayLength() == 10 && items[9].GetRawText() == userTurn &&
+                items.EnumerateArray().Take(9).All(x => x.GetProperty("content").GetArrayLength() == 1 &&
+                    x.GetProperty("content")[0].GetProperty("text").ValueEquals("PIN [SECRET] and [SECRET]")) &&
+                !transport.Body.Contains(Password) && !transport.Body.Contains("1438") && !transport.Body.Contains("encrypted_content"),
+                "all nine old replies retain only masked text, followed by the user turn");
+        }
+        check(await Send(History(legacy, userTurn.Replace("continue", Password)), Parent, null) == 200 &&
+            !transport.Body.Contains(Password) && transport.Body.Contains("[SECRET]"), "new user prompt remains masked on legacy resume");
+        check(await Send(oldChat, Parent, null) == 200 && await Send(Body(Payload, "/root", "/root/review"), Parent, null) == 422,
+            "replaying a historical reply never creates a receipt for a current reply");
+        check(await Send(oldChat, Child, Parent) == 422 && await Send(oldChat, Other, null) == 422,
+            "child or invalid route cannot omit encrypted content");
+        foreach (var (label, body) in new (string, string)[] {
+            ("user turn before reply", History(userTurn, legacy)),
+            ("no user turn", History(legacy, userTurn.Replace("user", "assistant"))),
+            ("tool acting as a user", History(legacy, userTurn.Replace("message", "function_call_output"))),
+            ("empty user turn", History(legacy, userTurn.Replace("continue", ""))),
+            ("blank user turn", History(legacy, userTurn.Replace("continue", "  "))),
+            ("foreign ID", oldChat.Replace("amsg_", "msg_")),
+            ("nested sender", oldChat.Replace("/root/review", "/root/test/review")),
+            ("parent to child", History(legacy.Replace("/root/review", "/root").Replace("\"recipient\":\"/root\"", "\"recipient\":\"/root/test\""))),
+            ("opaque part with extra data", oldChat.Replace("\"encrypted_content\":", "\"extra\":\"value\",\"encrypted_content\":")),
+            ("plaintext", oldChat.Replace(Payload, "1438")),
+            ("long secret inside opaque data", oldChat.Replace(Payload, Payload + Password + "xxx")),
+            ("tool output instead of history", History("{\"type\":\"function_call_output\",\"output\":" + legacy + "}")),
+            ("approval model", oldChat.Replace("{\"input\":", "{\"model\":\"codex-auto-review\",\"input\":")) })
+            check(await Send(body, Parent, null) == 422, label + " cannot claim the historical fallback");
+        string clear = oldChat.Replace(Payload, new string('x', 252));
+        check(await Send(clear, Parent, null) == 200 && transport.Body == clear, "legacy history without matches is byte stable");
+        foreach (var isolated in new[] { settings with { Preview = true }, settings with { Block = true } })
+        {
+            proxy = new Proxy(isolated, client, identity);
+            check(await Send(oldChat, Parent, null) == 422, "historical omission is disabled outside live masking");
+        }
+        proxy = new Proxy(settings, client, identity);
+
         string request = Body(Payload);
         check(await Send(request) == 422, "unobserved agent handoff is blocked");
         transport.MediaType = null;
         await Offer(Event(Payload));
         transport.MediaType = "text/event-stream";
+        var pending = proxy;
+        proxy = new Proxy(settings, client, identity);
+        check(await Send(request) == 422, "a restart cannot restore an unbound child grant");
+        proxy = pending;
         check(await Send(request) == 200 && transport.Body.Contains(Payload) &&
             transport.Body.Contains("PIN [SECRET] and [SECRET]") && !transport.Body.Contains(Password),
             "headerless ChatGPT stream verifies reviewer while masking readable text");
@@ -120,14 +178,29 @@ internal static class AgentHandoffChecks
         await Offer(extra);
         check(await Send(Replay(extra), Parent, null) == 200 && !transport.Body.Contains(Password) &&
             !transport.Body.Contains("1438"), "a credential outside the opaque payload overrides replay");
-        var original = proxy;
-        foreach (var (label, isolated) in new[] { ("restart", settings), ("block mode", settings with { Block = true }),
+        proxy = new Proxy(settings, client, identity);
+        int resumed = await Send(request);
+        check(resumed == 200 && transport.Body.Contains(Payload) && transport.Body.Contains("PIN [SECRET] and [SECRET]"),
+            $"verified handoff after restart expected 200, received {resumed}");
+        check(await Send(replay, Parent, null) == 200 && transport.Body.Contains(Payload),
+            "unchanged parent spawn arguments resume across restart");
+        File.WriteAllText(file, """{"NewPin":"438"}""");
+        proxy = new Proxy(settings, client, identity);
+        check(await Send(request) == 422 && await Send(replay, Parent, null) == 200 &&
+            !transport.Body.Contains("438") && transport.Body.Contains("[SECRET]"),
+            "same number of overlaps after PIN rotation cannot authorize handoff or arguments");
+        File.WriteAllText(file, """{"NewCredential":"a1438z"}""");
+        proxy = new Proxy(settings, client, identity);
+        check(await Send(request) == 422 && await Send(replay, Parent, null) == 200 &&
+            !transport.Body.Contains("a1438z"), "new long credential overrides persisted handoff and arguments");
+        File.WriteAllText(file, JsonSerializer.Serialize(new { Pin = 1438, Password }));
+        foreach (var (label, isolated) in new[] { ("block mode", settings with { Block = true }),
             ("preview", settings with { Preview = true }) })
         {
             proxy = new Proxy(isolated, client, identity);
             check(await Send(request) == 422, label + " cannot reuse live handoff state");
         }
-        proxy = original;
+        proxy = new Proxy(settings, client, identity);
         check(await Send(request, parent: null) == 422 && await Send(request, session: "invalid") == 422 &&
             await Send(request, parent: Child) == 422, "missing or invalid routing cannot authorize a handoff");
         check(await Send(request) == 200 && await Send(request, route: "/v1/responses/compact") == 200,
@@ -151,7 +224,7 @@ internal static class AgentHandoffChecks
             content = new[] { new { type = "input_text", text = "reply " + Password + " 1438" } } } } });
         check(await Send(reply, Parent, null) == 200 && transport.Body.Contains("reply [SECRET] [SECRET]"),
             "readable agent reply is masked on the parent thread");
-        File.WriteAllText(file, """{"Short":"root"}""");
+        File.WriteAllText(file, JsonSerializer.Serialize(new { Pin = 1438, Password, Short = "root" }));
         const string taskLabel = "Message Type: NEW_TASK\nTask name: /root/review\nSender: /root\nPayload:\n";
         string labelled = request.Replace("PIN ", taskLabel.Replace("\n", "\\n") + "root PIN ");
         check(await Send(labelled) == 200 && transport.Body.Contains("/root/review") &&
@@ -185,6 +258,12 @@ internal static class AgentHandoffChecks
             "only the child that sent the encrypted message can replay its call");
         check(await Send(returned, Parent, null) == 200 && transport.Body.Contains(responsePayload) &&
             transport.Body.Contains("PIN [SECRET] and [SECRET]"), "verified child can send an encrypted reply to its parent");
+        proxy = new Proxy(settings, client, identity);
+        check(await Send(History(Received(responsePayload)), Parent, null) == 200 &&
+            transport.Body.Contains(responsePayload) && transport.Body.Contains("PIN [SECRET] and [SECRET]"),
+            "verified encrypted return survives restart intact with readable PIN and password still masked");
+        check(await Send(Body(next)) == 200 && transport.Body.Contains(next) &&
+            await Send(Body(next), Other) == 422, "a follow-up stays bound to its original child after restart");
         check(await Send(returned, Other, Parent) == 422 &&
             await Send(returned.Replace("/root/review", "/root/checks"), Parent, null) == 422,
             "encrypted reply cannot cross recipients or claim another sender");
@@ -233,6 +312,82 @@ internal static class AgentHandoffChecks
         check(await Send(Body(Payload + "BBBB")) == 422, "new overlapping credential overrides an earlier handoff");
         await Offer(Event(Payload + "CCCC"));
         check(await Send(Body(Payload + "CCCC")) == 422, "long credentials block even an exact upstream handoff");
+        CheckSavedState(home, check);
+    }
+
+    static void CheckSavedState(string home, Action<bool, string> check)
+    {
+        var dir = Path.Combine(home, "receipt-state");
+        GatewayState.Command(["init", "--state-dir", dir]);
+        using var identity = GatewayState.Load(dir);
+        var path = Path.Combine(dir, "handoffs-v1.bin");
+        var clock = new Clock();
+        var parent = new AgentHandoffs.Route(Account, Guid.Parse(Parent), Guid.Parse(Parent), null);
+        var child = parent with { Parent = parent.Thread, Thread = Guid.Parse(Child) };
+        var filter = new TextFilter(["1438"]);
+        using var doc = JsonDocument.Parse(Body(Payload));
+        var item = doc.RootElement.GetProperty("input")[0];
+        bool Valid(AgentHandoffs store) => store.Verify(child, filter, item).Encrypted.ValueKind == JsonValueKind.Object;
+        bool Reload() => Valid(new AgentHandoffs(clock, identity));
+        var first = new AgentHandoffs(clock, identity);
+        new HandoffStream(first, parent, filter).Feed(Encoding.UTF8.GetBytes(Event(Payload)));
+        check(!File.Exists(path) && Valid(first) && File.Exists(path), "first delivery persists only a bound receipt");
+        var snapshot = File.ReadAllBytes(path);
+        string raw = Encoding.UTF8.GetString(snapshot);
+        check(new[] { Account, Parent, Child, "/root/review", Password, Payload, "call_bbbbb" }.All(x => !raw.Contains(x)),
+            "saved handoffs do not expose routing data, arguments or readable text");
+        if (!OperatingSystem.IsWindows())
+            check(File.GetUnixFileMode(path) == (UnixFileMode.UserRead | UnixFileMode.UserWrite),
+                "saved receipts are owner-only");
+        clock.Now = TimeSpan.FromDays(5).Ticks;
+        check(Reload() && Reload() && snapshot.SequenceEqual(File.ReadAllBytes(path)), "reloads and retries never renew the receipt");
+        clock.Now = TimeSpan.FromDays(7).Ticks;
+        check(!Reload(), "expired receipts are not restored");
+        clock.Now = -1;
+        check(!Reload(), "future-dated receipts are not restored");
+        clock.Now = 1;
+        var damaged = snapshot.ToArray();
+        damaged[^1] ^= 1;
+        File.WriteAllBytes(path, damaged);
+        check(!Reload(), "a changed receipt file cannot establish trust");
+        File.WriteAllBytes(path, snapshot[..10]);
+        check(!Reload(), "a truncated file restores no trust");
+        File.WriteAllBytes(path, new byte[4 * 1024 * 1024 + 1]);
+        check(!Reload(), "oversize receipt file restores no trust");
+        File.WriteAllBytes(path, snapshot);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.OtherRead);
+            check(!Reload(), "permissive receipt file cannot authorize a replay");
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            File.Move(path, path + ".bak");
+            File.CreateSymbolicLink(path, path + ".bak");
+            check(!Reload(), "a linked receipt file cannot authorize a replay");
+            File.Delete(path);
+            File.Move(path + ".bak", path);
+        }
+        check(Reload(), "the original authenticated snapshot still works");
+        var result = Payload + "AAAA";
+        new HandoffStream(first, child, filter).Feed(Encoding.UTF8.GetBytes(Event(result, "send_message", "/root")));
+        using var answer = JsonDocument.Parse(Body(result, "/root", "/root/review"));
+        var response = answer.RootElement.GetProperty("input")[0];
+        check(new AgentHandoffs(clock, identity).Verify(parent, filter, response, historical: true).Encrypted.ValueKind ==
+            JsonValueKind.Object, "a verified historical return keeps its encrypted part");
+        clock.Now += TimeSpan.FromDays(7).Ticks;
+        foreach (var expired in new[] { first, new AgentHandoffs(clock, identity) })
+        {
+            check(expired.Verify(parent, filter, response, historical: true).Omit.ValueKind == JsonValueKind.Object &&
+                expired.Verify(parent, filter, response) == default, "expiry permits only historical text recovery before and after restart");
+        }
+        clock.Now = 2;
+        File.WriteAllText(Path.Combine(dir, "gateway.key"), new string('a', 64));
+        using var rotated = GatewayState.Load(dir);
+        check(!Valid(new AgentHandoffs(clock, rotated)), "a different gateway identity rejects copied receipts");
+        File.Delete(path);
+        Directory.CreateDirectory(path);
+        var unavailable = new AgentHandoffs(clock, identity);
+        new HandoffStream(unavailable, parent, filter).Feed(Encoding.UTF8.GetBytes(Event(Payload)));
+        check(Valid(unavailable) && !Reload(), "a failed atomic save cannot create trust after a restart");
     }
 
     sealed class Clock : TimeProvider
@@ -240,6 +395,7 @@ internal static class AgentHandoffChecks
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public long Now;
         public override long GetTimestamp() => Now;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Now);
     }
 
     static void CheckReceiptLifetime(Action<bool, string> check)
@@ -260,11 +416,18 @@ internal static class AgentHandoffChecks
         check(!Verified(child), "a partial SSE record grants no exception");
         stream.Feed(frame.AsSpan(frame.Length - 2));
         check(Verified(child), "a one-byte-at-a-time SSE handoff survives split CRLF");
+        stream.Feed(Encoding.UTF8.GetBytes(Event(Payload, task: "pending")));
         clock.Now = TimeSpan.FromHours(2).Ticks - 1;
         stream.Feed(frame);
         check(Verified(child), "a valid handoff can be retried before expiry");
         clock.Now++;
-        check(!Verified(child), "a duplicate event cannot extend the two-hour lifetime");
+        check(!Verified(child, path: "/root/pending"), "unclaimed spawns expire at two hours");
+        check(Verified(child), "bound handoff survives the former two-hour limit");
+        clock.Now = TimeSpan.FromDays(7).Ticks - 1;
+        stream.Feed(frame);
+        check(Verified(child), "bound handoff can be retried just before seven days");
+        clock.Now++;
+        check(!Verified(child), "a duplicate event cannot extend the seven-day replay lifetime");
         stream.Feed(Encoding.UTF8.GetBytes("data: " + new string('x', 280000) + "\n\n" +
             Event(Payload).Replace("\r\n", "\n")));
         check(Verified(child), "stream recovers at the event after an oversized frame");

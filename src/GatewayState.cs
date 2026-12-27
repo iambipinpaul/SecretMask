@@ -17,10 +17,20 @@ internal sealed class GatewayState : IDisposable
     public X509Certificate2 Certificate { get; }
     readonly byte[] key;
 
-    GatewayState(X509Certificate2 certificate, string token)
+    internal string DirectoryPath { get; }
+
+    GatewayState(X509Certificate2 certificate, string token, string dir)
     {
+        DirectoryPath = dir;
         Certificate = certificate;
         key = Encoding.ASCII.GetBytes("Bearer " + token);
+    }
+
+    internal AesGcm ReceiptCipher()
+    {
+        var derived = HMACSHA256.HashData(key, "SecretMask/HandoffReceipts/v1"u8);
+        try { return new AesGcm(derived, 16); }
+        finally { CryptographicOperations.ZeroMemory(derived); }
     }
 
     public void Dispose()
@@ -107,7 +117,7 @@ internal sealed class GatewayState : IDisposable
             """;
     }
 
-    static void CheckPath(string path)
+    internal static void CheckPath(string path)
     {
         if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidDataException("Linked gateway state is unsupported.");
@@ -149,7 +159,7 @@ internal sealed class GatewayState : IDisposable
                 try { leaf = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet); }
                 finally { CryptographicOperations.ZeroMemory(pfx); }
             }
-            return new GatewayState(leaf, token);
+            return new GatewayState(leaf, token, Path.GetFullPath(dir));
         }
         catch { leaf.Dispose(); throw; }
     }

@@ -6,15 +6,37 @@ namespace SecretMask;
 
 // Per live gateway. Only completed calls received from the fixed upstream can
 // create receipts. Never learn from client history, headers alone, or tool output.
-internal sealed class AgentHandoffs(TimeProvider clock)
+internal sealed class AgentHandoffs
 {
     const int Capacity = 1024;
-    static readonly TimeSpan Lifetime = TimeSpan.FromHours(2);
+    static readonly TimeSpan PendingLifetime = TimeSpan.FromHours(2);
+    static readonly TimeSpan ReplayLifetime = TimeSpan.FromDays(7);
+    readonly TimeProvider clock;
+    readonly HandoffStore? store;
     readonly Lock gate = new();
     readonly Dictionary<Key, Receipt> receipts = new();
-    readonly record struct Key(string Account, Guid Session, Guid Parent, string ChildPath, string Digest, bool Reply = false);
-    sealed record Receipt(long Created, string ParentPath, Guid? ChildThread, int Matches,
-        string CallId, string Method, string ArgumentsDigest, bool AbsoluteTarget);
+    internal readonly record struct Key(string Account, Guid Session, Guid Parent, string ChildPath, string Digest, bool Reply = false);
+    internal sealed record Receipt(DateTimeOffset Created, string ParentPath, Guid? ChildThread, int Matches,
+        string Pattern, string CallId, string Method, string ArgumentsDigest, bool AbsoluteTarget);
+    internal sealed record Saved(Key Key, Receipt Receipt);
+
+    internal AgentHandoffs(TimeProvider clock, GatewayState? gateway = null)
+    {
+        this.clock = clock;
+        if (gateway == null) return;
+        store = new HandoffStore(gateway);
+        var saved = store.Load();
+        if (saved.Length > Capacity || saved.Any(entry => entry?.Receipt == null)) return;
+        foreach (var entry in saved)
+            if (entry.Receipt.ChildThread != null && Current(entry.Receipt))
+                receipts[entry.Key] = entry.Receipt;
+    }
+
+    // Never restore a pending grant that another child could claim. Persist
+    // only on binding or an observed bound event, never for ordinary retries.
+    void Persist() => store?.Save(receipts
+        .Where(pair => pair.Value.ChildThread != null && Current(pair.Value))
+        .Select(pair => new Saved(pair.Key, pair.Value)).ToArray());
 
     internal sealed record Route(string Account, Guid Session, Guid Thread, Guid? Parent)
     {
@@ -44,7 +66,11 @@ internal sealed class AgentHandoffs(TimeProvider clock)
     static bool ValidName(string name) => name.Length is > 0 and <= 96 &&
         name.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-');
 
-    bool Current(Receipt receipt) => clock.GetElapsedTime(receipt.Created) < Lifetime;
+    bool Current(Receipt receipt)
+    {
+        var age = clock.GetUtcNow() - receipt.Created;
+        return age >= TimeSpan.Zero && age < (receipt.ChildThread == null ? PendingLifetime : ReplayLifetime);
+    }
 
     string? SenderPath(Route route)
     {
@@ -75,7 +101,7 @@ internal sealed class AgentHandoffs(TimeProvider clock)
             var target = Field(parsed.RootElement, spawn ? "task_name" : "target");
             var payload = Field(parsed.RootElement, "message");
             if (target is null || payload is null || !CodexProtocol.IsOpaqueValue(payload) ||
-                filter.HandoffMatches(payload) is not { } matches) return;
+                filter.HandoffPattern(payload, out var matches) is not { } pattern) return;
             var digest = Digest(payload);
             var method = Field(item, "name")!;
             var callId = Field(item, "call_id")!;
@@ -91,7 +117,7 @@ internal sealed class AgentHandoffs(TimeProvider clock)
                     (target == author[..author.LastIndexOf('/')] || target == ".."))
                 {
                     Save(new(route.Account, route.Session, parent, author, digest, Reply: true),
-                        new(clock.GetTimestamp(), author[..author.LastIndexOf('/')], route.Thread, matches,
+                        new(clock.GetUtcNow(), author[..author.LastIndexOf('/')], route.Thread, matches, pattern,
                             callId, method, argsDigest, absoluteTarget));
                     return;
                 }
@@ -112,7 +138,7 @@ internal sealed class AgentHandoffs(TimeProvider clock)
                         }
                     if (child == null) return;
                 }
-                Save(key, new(clock.GetTimestamp(), author, child, matches, callId, method, argsDigest, absoluteTarget));
+                Save(key, new(clock.GetUtcNow(), author, child, matches, pattern, callId, method, argsDigest, absoluteTarget));
             }
         }
         // Invalid JSON and invalid escaped Unicode cannot establish provenance.
@@ -123,12 +149,20 @@ internal sealed class AgentHandoffs(TimeProvider clock)
     void Save(Key key, Receipt receipt)
     {
         if (receipts.TryGetValue(key, out var prior) && Current(prior)) return;
-        if (receipts.Count >= Capacity) receipts.Remove(receipts.MinBy(p => p.Value.Created).Key);
+        bool evicted = false;
+        if (receipts.Count >= Capacity)
+        {
+            var oldest = receipts.MinBy(p => p.Value.Created);
+            evicted = oldest.Value.ChildThread != null;
+            receipts.Remove(oldest.Key);
+        }
         receipts[key] = receipt;
+        if (receipt.ChildThread != null || evicted) Persist();
     }
 
     internal readonly record struct Proof(JsonElement Encrypted = default, JsonElement Label = default,
-        int Prefix = 0, bool Addresses = false, bool TaskResult = false, bool Arguments = false);
+        int Prefix = 0, bool Addresses = false, bool TaskResult = false, bool Arguments = false,
+        JsonElement Omit = default);
 
     // A second spawn replays the first call in the same thread. Only keep the
     // original argument string if every match belongs to its opaque message
@@ -150,7 +184,12 @@ internal sealed class AgentHandoffs(TimeProvider clock)
                     (key.Reply ? record.ChildThread != route.Thread || key.Parent != route.Parent : key.Parent != route.Thread) ||
                     SenderPath(route) != (key.Reply ? key.ChildPath : record.ParentPath)) continue;
                 int extra = record.AbsoluteTarget ? rootHits ?? 0 : 0;
-                return new(Arguments: count == record.Matches + extra);
+                if (count != record.Matches + extra) return default;
+                // The digest above pins the exact provider JSON. A new short
+                // hit anywhere else in the arguments must not replace an old one.
+                using var parsed = JsonDocument.Parse(args);
+                return new(Arguments: Field(parsed.RootElement, "message") is { } payload &&
+                    filter.HandoffPattern(payload, out _) == record.Pattern);
             }
         }
         return default;
@@ -159,7 +198,7 @@ internal sealed class AgentHandoffs(TimeProvider clock)
     // The fixed /root component can itself overlap a short value. Preserve it
     // only on a route observed from the provider. Never exempt a dynamic task
     // name, arbitrary output JSON, or the message following the generated label.
-    internal Proof Verify(Route route, TextFilter filter, JsonElement item)
+    internal Proof Verify(Route route, TextFilter filter, JsonElement item, bool historical = false)
     {
         int? rootHits = filter.HandoffMatches("/root");
         if (Field(item, "type") == "function_call")
@@ -191,27 +230,42 @@ internal sealed class AgentHandoffs(TimeProvider clock)
         {
             if (Field(parts[1], "type") != "encrypted_content" ||
                 Field(parts[1], "encrypted_content") is not { Length: <= 262144 } value ||
-                !CodexProtocol.IsOpaqueValue(value) || filter.HandoffMatches(value) is not { } matches)
+                !CodexProtocol.IsOpaqueValue(value) || filter.HandoffPattern(value, out int matches) is not { } pattern)
                 return default;
             var digest = Digest(value);
             lock (gate)
             {
                 var back = new Key(route.Account, route.Session, route.Thread, author, digest, Reply: true);
-                if (receipts.TryGetValue(back, out var reply))
+                if (receipts.TryGetValue(back, out var reply) && Current(reply))
                 {
-                    if (reply.ParentPath != recipient || reply.Matches != matches || !Current(reply) ||
+                    if (reply.ParentPath != recipient || reply.Pattern != pattern ||
                         SenderPath(route) != recipient) return default;
                 }
                 else
                 {
+                    // Chats from before persistence have no receipt. On the
+                    // parent only, send the earlier reply as text-only rather
+                    // than forwarding an unverifiable encrypted component.
+                    // No exception for addresses, the label or any other text.
+                    if (historical && route.Parent == null && recipient == "/root" &&
+                        author.StartsWith("/root/", StringComparison.Ordinal) && ValidName(author[6..]) &&
+                        matches > 0 && !string.IsNullOrWhiteSpace(text) &&
+                        parts[0].GetPropertyCount() == 2 && parts[1].GetPropertyCount() == 2 &&
+                        item.EnumerateObject().All(p => p.Name is "type" or "id" or "author" or "recipient"
+                            or "content" or "internal_chat_message_metadata_passthrough"))
+                        return new(Omit: parts[1]);
                     if (route.Parent is not { } parent) return default;
                     var key = new Key(route.Account, route.Session, parent, recipient, digest);
                     if (!receipts.TryGetValue(key, out var receipt) || receipt.ParentPath != author ||
-                        receipt.Matches != matches || !Current(receipt) ||
+                        receipt.Pattern != pattern || !Current(receipt) ||
                         receipt.ChildThread is { } receiver && receiver != route.Thread) return default;
                     // Bind the first matching delivery. Codex assigns the child ID
                     // only after it receives the original spawn call.
-                    if (receipt.ChildThread == null) receipts[key] = receipt with { ChildThread = route.Thread };
+                    if (receipt.ChildThread == null)
+                    {
+                        receipts[key] = receipt with { ChildThread = route.Thread };
+                        Persist();
+                    }
                 }
             }
             encrypted = parts[1];
