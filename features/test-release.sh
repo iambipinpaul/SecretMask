@@ -2,60 +2,75 @@
 # Exercise publication checks without a registry, a token, or real packages.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+script=$PWD/features/check-release.sh
+manifest=features/src/secretmask/devcontainer-feature.json
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-export RUNNER_TEMP="$tmp" GITHUB_REPOSITORY=iambipinpaul/SecretMask
-export GITHUB_REF=refs/heads/main GITHUB_EVENT_NAME=workflow_dispatch
+mkdir -p "$tmp/$(dirname "$manifest")"
+cp "$manifest" "$tmp/$manifest"
+cd "$tmp"
+export RUNNER_TEMP="$tmp" GITHUB_OUTPUT="$tmp/outputs" GITHUB_REPOSITORY=iambipinpaul/SecretMask
+export GITHUB_REF=refs/heads/main GITHUB_EVENT_NAME=push GITHUB_RUN_NUMBER=100
 export FEATURE_NAMESPACE=iambipinpaul/secretmask-features
-export VERSION STATE OLD_VISIBILITY OLD_HASH PUBLIC_HASH
-VERSION=$(jq -er .version features/src/secretmask/devcontainer-feature.json)
+export STATE=previous OLD_VISIBILITY OLD_HASH PUBLIC_HASH
 
 # Stub only the read-only endpoints used by check-release.sh.
 gh() {
     [[ "$1" == api ]] || return 1
     case "$2" in
-        repos/iambipinpaul/SecretMask) echo public ;;
+        repos/iambipinpaul/SecretMask) echo "${REPO_VISIBILITY:-public}" ;;
         */secretmask|*/secretmask%2Fsecretmask)
             echo "${OLD_VISIBILITY:-private}" ;;
         */secretmask/versions|*/secretmask%2Fsecretmask/versions)
             printf '0.1.15\t%s\n' "${OLD_HASH:-original}" ;;
         */secretmask-features|*/secretmask-features%2Fsecretmask)
-            if [[ ${STATE:-new} == new ]]; then
-                echo 'gh: Not Found (HTTP 404)' >&2
-                return 1
-            fi
+            if [[ $STATE == absent ]]; then return 1; fi
             if [[ $STATE == staged ]]; then echo private; else echo public; fi ;;
         */secretmask-features%2Fsecretmask/versions)
-            if [[ $STATE != staged ]]; then
-                printf '0.1.15\t%s\n' "${PUBLIC_HASH:-prior}"
+            printf '0.1.99\t%s\n' "${PUBLIC_HASH:-prior}"
+            if [[ $STATE == released || $STATE == stale ]]; then
+                printf '0.1.100\tcurrent\n0.1\t%s\n' "${ALIAS_HASH:-current}"
             fi
-            if [[ $STATE == released || $STATE == staged ]]; then
-                printf '%s\tcurrent\n' "$VERSION"
-            fi ;;
+            if [[ $STATE == stale ]]; then printf '0.1.101\tnewer\n'; fi ;;
         *) echo "Unexpected API request" >&2; return 1 ;;
     esac
 }
 export -f gh
-check() { bash features/check-release.sh "$1"; }
+check() { bash "$script" "$1"; }
 reject() {
     if check "$1" >/dev/null 2>&1; then
         echo "Unexpected success: $2" >&2
         exit 1
     fi
 }
+
+check prepare
+jq -e '.version == "0.1.100"' "$manifest" >/dev/null
+grep -qx 'version=0.1.100' "$GITHUB_OUTPUT"
 check before
-STATE=staged check after
-STATE=staged reject before 'unrelated private destination'
+grep -qx 'publish=true' "$GITHUB_OUTPUT"
+STATE=previous reject after 'new tag missing'
+STATE=released OLD_HASH=moved reject after 'legacy tag moved'
+STATE=released PUBLIC_HASH=moved reject after 'earlier public tag moved'
+STATE=released ALIAS_HASH=old reject after 'minor alias missed release'
+STATE=released check after
+
+: > "$GITHUB_OUTPUT"
+STATE=released check before
+grep -qx 'publish=false' "$GITHUB_OUTPUT"
+STATE=stale reject before 'older run would roll back the collection'
+STATE=staged reject before 'private destination'
+STATE=absent reject before 'missing destination'
 FEATURE_NAMESPACE=iambipinpaul/secretmask reject before 'old namespace'
 FEATURE_NAMESPACE='' reject before 'empty namespace'
 GITHUB_REPOSITORY=other/SecretMask reject before 'fork'
 GITHUB_REF=refs/heads/topic reject before 'wrong branch'
-GITHUB_EVENT_NAME=push reject before 'automatic publication'
+GITHUB_EVENT_NAME=pull_request reject before 'pull request'
+GITHUB_EVENT_NAME=workflow_dispatch OPERATION=test reject before 'manual test'
+GITHUB_EVENT_NAME=workflow_dispatch OPERATION=verify reject before 'manual verification'
+GITHUB_EVENT_NAME=workflow_dispatch OPERATION=publish check before
+REPO_VISIBILITY=private reject before 'private repository'
 OLD_VISIBILITY=public reject before 'legacy package visibility changed'
-STATE=released reject before 'reused public version'
-STATE=previous check before
-STATE=previous reject after 'new tag missing'
-STATE=released OLD_HASH=moved reject after 'legacy tag moved'
-STATE=released PUBLIC_HASH=moved reject after 'earlier public tag moved'
-STATE=released check after
+GITHUB_RUN_NUMBER=101 reject before 'untested version'
+GITHUB_RUN_NUMBER=invalid reject prepare 'invalid run number'
 echo "Release checks passed."

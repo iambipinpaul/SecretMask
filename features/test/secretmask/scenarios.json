@@ -3,7 +3,8 @@
     "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
     "remoteUser": "vscode",
     "features": { "secretmask": {} },
-    "waitFor": "postStartCommand"
+    "waitFor": "postStartCommand",
+    "portsAttributes": { "5279": { "onAutoForward": "ignore" } }
   },
   "smart_preview": {
     "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",

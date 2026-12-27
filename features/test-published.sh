@@ -2,8 +2,6 @@
 # Keep the checkout, registry credentials and source builds outside the container.
 set -euo pipefail
 cd "$(dirname "$0")"
-version=$(jq -er .version src/secretmask/devcontainer-feature.json)
-ref="ghcr.io/$FEATURE_NAMESPACE/secretmask:$version"
 # Start with an empty home and Docker config. Only the CLI needs the system path.
 anonymous() {
     env -i PATH="$PATH" HOME="$root/home" DOCKER_CONFIG="$root/home/.docker" devcontainer "$@"
@@ -21,10 +19,15 @@ digest=$(curl -qfsS -H "Authorization: Bearer $token" -H 'Accept: application/vn
 [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
 curl -qfsSL -H "Authorization: Bearer $token" "$collection/blobs/$digest" -o "$root/collection.json"
 echo "${digest#sha256:}  $root/collection.json" | sha256sum -c
-jq -e --arg version "$version" '.features | length == 1 and .[0].id == "secretmask" and .[0].version == $version' "$root/collection.json"
+# A manual verification resolves the current version from the public collection.
+version=$(jq -er '.features | select(length == 1 and .[0].id == "secretmask") | .[0].version' "$root/collection.json")
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$version" == "${FEATURE_VERSION:-$version}" ]] || exit 1
 
 for scenario in preview resolute_preview resolute_live wait_for_secrets require_secret_files \
     aot_resolute_preview aot_resolute_live aot_strict_live smart_preview aot_smart_preview smart_live; do
+    ref="ghcr.io/$FEATURE_NAMESPACE/secretmask:$version"
+    # Exercise the README's floating minor tag too.
+    if [[ "$scenario" == preview ]]; then ref="ghcr.io/$FEATURE_NAMESPACE/secretmask:${version%.*}"; fi
     workspace="$root/$scenario"
     install -d -m 0755 "$workspace" "$workspace/.devcontainer"
     install -m 0644 test/secretmask/*.sh test/secretmask/preview.py "$workspace/"
@@ -35,6 +38,9 @@ for scenario in preview resolute_preview resolute_live wait_for_secrets require_
     image=$(jq -er .image "$config")
     echo "Testing $ref on $image ($scenario) without registry credentials"
     anonymous up --workspace-folder "$workspace" --mount-workspace-git-root false --update-remote-user-uid-default off
+    if [[ "$scenario" == preview ]]; then
+        anonymous exec --workspace-folder "$workspace" secretmask-gateway status | grep -F 'SecretMask preview healthy'
+    fi
     anonymous exec --workspace-folder "$workspace" bash "$scenario.sh"
     echo "Installed and tested \`$ref\` from public GHCR without login on \`$image\` ($scenario)." >> "$GITHUB_STEP_SUMMARY"
 done
