@@ -55,15 +55,15 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
 internal static class Program
 {
     const string Usage = """
-        SecretMask 0.2  |  local text filter
+        SecretMask for .NET  |  v0.2  |  local secret filter for AI requests
         secretmask (--file PATH ... | --discover) [--preview] [--port 5278] [--block | --mask-anthropic] [--smart-keys PATHS]
         secretmask init --state-dir DIR
         secretmask codex-config --state-dir DIR [--port 5279]
         secretmask --chatgpt --state-dir DIR (--file PATH ... | --discover) [--preview] [--port 5279] [--block] [--smart-keys PATHS] [--agent-namespace NAME]
         --chatgpt          HTTPS gateway for ChatGPT-authenticated Codex. Requires initialized state.
         --agent-namespace NAME  Additional trusted Codex V2 namespace for replayed wait_agent timeouts only.
-        --file PATH        Read one trusted JSON file. Repeat for more files.
-        --discover         Include this user's .NET and Aspire Development secret stores across projects.
+        --file PATH        Read one trusted JSON file. Repeat for more files. Rejects appsettings*.json.
+        --discover         Read this user's .NET User Secrets and Aspire development secrets across projects.
         --smart-keys PATHS Opt in for comma-separated public setting paths (e.g. Display:Mode,UI:Theme).
                            Use key names only. Credentials and blocking modes always use strict matching.
         --wait-for-secrets With live --chatgpt --discover, listen locally but return 503 until stores are usable.

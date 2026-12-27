@@ -1,6 +1,6 @@
-# SecretMask for Dev Containers
+# SecretMask for .NET in Dev Containers
 
-The default **preview** runs locally with two fictional values. Choose **live** to send masked text to OpenAI using your Codex ChatGPT sign-in. Both gateway builds are self-contained. Neither requires a separate .NET installation. Install Codex and any SSH server separately.
+This Feature runs the SecretMask gateway for Codex inside a Linux Dev Container. The default **preview** runs locally with two fictional values. In **live** mode, the gateway masks values from the container user's .NET User Secrets and Aspire development stores before forwarding supported requests to OpenAI. Both gateway builds are self-contained. Neither requires a separate .NET installation. Install Codex and any SSH server separately.
 
 The packaged Feature below requires access to a private registry. To build and test the C# proxy from source, follow the [offline quickstart](../README.md#offline-quickstart). You can also [build the Feature locally](#build-and-release) without this package.
 
@@ -35,7 +35,7 @@ devcontainer up --workspace-folder .
 devcontainer exec --workspace-folder . secretmask-gateway status
 ```
 
-A new Codex chat in preview should respond to `Test pear-demo-4827 and sample-local-only-7298` with a local masking decision. The match count can include repeated context. Preview reads only the bundled fixture and sends no model requests upstream. The old `secretmask-preview` command is available only in preview mode.
+To test through Codex, sign in with ChatGPT and confirm the SecretMask provider is selected. A new Codex chat in preview should respond to `Test pear-demo-4827 and sample-local-only-7298` with a local masking decision. The match count can include repeated context. Preview reads only the bundled fixture and sends no model requests upstream. The old `secretmask-preview` command is available only in preview mode.
 
 ## Use live mode
 

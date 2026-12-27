@@ -1,4 +1,4 @@
-# Contributing to SecretMask
+# Contributing to SecretMask for .NET
 
 Start with the [offline quickstart](README.md#offline-quickstart). The production project is [src](src/SecretMask.csproj). The [console suite](tests/SecretMask.Tests.csproj) references it directly and can exercise internal types. Both target .NET 10.
 

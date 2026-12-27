@@ -1,10 +1,12 @@
-# SecretMask
+# SecretMask for .NET
 
-SecretMask is a .NET 10 proxy for local development. It checks outgoing model text against values from your .NET and Aspire secret files. Your app keeps using the originals. A local Codex session can use the ChatGPT gateway with its existing sign-in. A separate API-key mode supports OpenAI and Anthropic.
+SecretMask is a local proxy that masks or blocks known secrets in text sent to AI models. It can read **.NET User Secrets** and **Aspire development secrets** while your application keeps using the original values.
 
-[Follow a request and change a rule](CONTRIBUTING.md) · [Security limits](#limits-and-trust)
+Only requests routed through SecretMask are checked. You can also supply a trusted JSON file from another stack. SecretMask doesn't automatically discover `.env` files or other frameworks' secret stores.
 
-| Mode | Address | Authentication |
+[Try it offline](#offline-quickstart) · [Choose secret sources](#choose-which-secrets-to-protect) · [Change a rule](CONTRIBUTING.md) · [Security limits](#limits-and-trust)
+
+| Mode | Address | Live authentication |
 | --- | --- | --- |
 | [Codex with ChatGPT sign-in](#codex-with-chatgpt-sign-in) | `https://127.0.0.1:5279/v1` | Codex supplies your ChatGPT credential. A helper supplies a separate local gateway key. |
 | [API clients](#connect-an-api-key-client) | `http://127.0.0.1:5278/v1` | Caller-supplied provider key and standard API billing. |
@@ -208,7 +210,7 @@ Short overlaps in recognized reasoning and verbosity choices are preserved at th
 
 ## Choose which secrets to protect
 
-Start with a small set of trusted files. Supply each path separately with `--file`. The [Aspire CLI](https://aspire.dev/reference/cli/commands/aspire-secret-path/) can print the path from the AppHost directory with `aspire secret path -e Development`.
+Start with a small set of trusted JSON files. Supply each path separately with `--file`. These files can come from any project. The [Aspire CLI](https://aspire.dev/reference/cli/commands/aspire-secret-path/) can print the path from the AppHost directory with `aspire secret path -e Development`.
 
 ```sh
 dotnet run/SecretMask.dll --file "/path/to/secrets.json" --file "/path/to/Development.json" --preview
@@ -226,7 +228,9 @@ dotnet run/SecretMask.dll --discover --preview
 | ASP.NET Core on Windows | `%APPDATA%\Microsoft\UserSecrets\<UserSecretsId>\secrets.json` |
 | [Aspire 17](https://github.com/microsoft/aspire/blob/v17.0.2/src/Shared/UserSecrets/AspireSecretsPathHelper.cs) | `~/.aspire/secrets/<AppHostId>/Development.json` under your user profile |
 
-SecretMask skips appsettings files. It collects nonblank strings and numbers from nested JSON, including arrays, plus common password, key and token fields inside connection strings. It ignores nulls and booleans. Matching is case-sensitive. Short values such as `1` can cause unrelated requests to be blocked. Use `--file` to narrow the scope.
+Discovery looks only in these stores. Passing an `appsettings*.json` file explicitly with `--file` fails the scan, even when the other files are valid.
+
+SecretMask collects nonblank strings and numbers from nested JSON, including arrays, plus common password, key and token fields inside connection strings. It ignores nulls and booleans. Matching is case-sensitive. Short values such as `1` can cause unrelated requests to be blocked. Use `--file` to narrow the scope.
 
 ### Editing secrets while the gateway runs
 
