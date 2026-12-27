@@ -1,6 +1,6 @@
 {
   "id": "secretmask",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "name": "SecretMask for .NET",
   "description": "Run a local Codex gateway with offline preview by default. Live mode masks values from .NET User Secrets and Aspire development stores.",
   "options": {
