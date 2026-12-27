@@ -26,8 +26,10 @@ version=$(jq -er '.features | select(length == 1 and .[0].id == "secretmask") | 
 for scenario in preview resolute_preview resolute_live wait_for_secrets require_secret_files \
     aot_resolute_preview aot_resolute_live aot_strict_live smart_preview aot_smart_preview smart_live; do
     ref="ghcr.io/$FEATURE_NAMESPACE/secretmask:$version"
-    # Exercise the README's floating minor tag too.
-    if [[ "$scenario" == preview ]]; then ref="ghcr.io/$FEATURE_NAMESPACE/secretmask:${version%.*}"; fi
+    # Exercise the README's floating minor tag with both implicit and explicit defaults.
+    if [[ "$scenario" == preview || "$scenario" == resolute_preview ]]; then
+        ref="ghcr.io/$FEATURE_NAMESPACE/secretmask:${version%.*}"
+    fi
     workspace="$root/$scenario"
     install -d -m 0755 "$workspace" "$workspace/.devcontainer"
     install -m 0644 test/secretmask/*.sh test/secretmask/preview.py "$workspace/"
@@ -38,7 +40,7 @@ for scenario in preview resolute_preview resolute_live wait_for_secrets require_
     image=$(jq -er .image "$config")
     echo "Testing $ref on $image ($scenario) without registry credentials"
     anonymous up --workspace-folder "$workspace" --mount-workspace-git-root false --update-remote-user-uid-default off
-    if [[ "$scenario" == preview ]]; then
+    if [[ "$scenario" == preview || "$scenario" == resolute_preview ]]; then
         anonymous exec --workspace-folder "$workspace" secretmask-gateway status | grep -F 'SecretMask preview healthy'
     fi
     anonymous exec --workspace-folder "$workspace" bash "$scenario.sh"

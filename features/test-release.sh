@@ -4,6 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 script=$PWD/features/check-release.sh
 manifest=features/src/secretmask/devcontainer-feature.json
+
+# The README must show every default and match the .NET preview we install in CI.
+awk '/^```json$/ {show=1; next} show && /^```$/ {exit} show' README.md |
+    jq -er --slurpfile manifest "$manifest" --slurpfile scenarios features/test/secretmask/scenarios.json '
+        ($manifest[0].options | map_values(.default)) as $defaults |
+        $scenarios[0].resolute_preview as $preview |
+        "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1" as $ref |
+        if .features != { ($ref): $defaults } then error("README must show the public Feature with all default values")
+        elif . != ($preview | .features = { ($ref): .features.secretmask }) then error("README differs from the .NET preview scenario")
+        else "README defaults and .NET preview match" end'
+
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/$(dirname "$manifest")"

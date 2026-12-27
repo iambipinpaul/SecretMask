@@ -33,8 +33,20 @@
   "resolute_preview": {
     "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
     "remoteUser": "vscode",
-    "features": { "secretmask": { "configureCodex": true } },
-    "waitFor": "postStartCommand"
+    "features": {
+      "secretmask": {
+        "mode": "preview",
+        "configureCodex": true,
+        "allowEmptySecrets": true,
+        "allowRemovedSecretFiles": true,
+        "nativeAot": false,
+        "smartMatching": false,
+        "smartKeys": "",
+        "agentNamespace": ""
+      }
+    },
+    "waitFor": "postStartCommand",
+    "portsAttributes": { "5279": { "onAutoForward": "ignore" } }
   },
   "resolute_manual": {
     "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
