@@ -14,7 +14,7 @@
   "aot_smart_preview": {
     "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
     "remoteUser": "vscode",
-    "features": { "secretmask": { "smartMatching": true, "smartKeys": "Display:Mode", "nativeAot": true } },
+    "features": { "secretmask": { "smartMatching": true, "smartKeys": "Display:Mode", "nativeAot": true, "agentNamespace": "team_agents" } },
     "waitFor": "postStartCommand"
   },
   "smart_live": {
