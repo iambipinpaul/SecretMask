@@ -13,6 +13,7 @@ namespace SecretMask;
 [JsonSerializable(typeof(PreviewDecision))]
 [JsonSerializable(typeof(ErrorResponse))]
 [JsonSerializable(typeof(PreviewEvent))]
+[JsonSerializable(typeof(AgentHandoffs.Saved[]))]
 internal partial class GatewayJson : JsonSerializerContext;
 
 internal sealed record GatewayHealth(string Service, bool Preview, bool? Ready = null, bool? EmptyStores = null);

@@ -11,7 +11,7 @@ internal static class CodexProtocol
 
     // Codex 0.180 sends the planned action as a separate JSON string in the
     // reviewer message. A developer note can follow it on persistent effort.
-    public static void CheckReview(JsonElement request, TextFilter filter)
+    public static bool CheckReview(JsonElement request, TextFilter filter)
     {
         if (!request.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.Object ||
             !text.TryGetProperty("format", out var format) || format.ValueKind != JsonValueKind.Object ||
@@ -20,7 +20,9 @@ internal static class CodexProtocol
             !format.TryGetProperty("schema", out var schema) || schema.ValueKind != JsonValueKind.Object ||
             !schema.TryGetProperty("properties", out var props) || props.ValueKind != JsonValueKind.Object ||
             !props.TryGetProperty("outcome", out _) || !props.TryGetProperty("risk_level", out _) ||
-            !props.TryGetProperty("user_authorization", out _)) return;
+            !props.TryGetProperty("user_authorization", out _))
+            return request.TryGetProperty("model", out var model) &&
+                model.ValueKind == JsonValueKind.String && model.ValueEquals("codex-auto-review");
 
         if (!request.TryGetProperty("input", out var items) || items.ValueKind != JsonValueKind.Array)
             throw new UnsafePayload(Rejection.Review);
@@ -52,6 +54,28 @@ internal static class CodexProtocol
         using var action = JsonDocument.Parse(planned, new JsonDocumentOptions { AllowDuplicateProperties = false });
         if (action.RootElement.ValueKind != JsonValueKind.Object || HasMatch(action.RootElement))
             throw new UnsafePayload(Rejection.Review);
+        return true;
+    }
+
+    // A later user turn distinguishes history from the current handoff.
+    // It never proves provenance or grants permission to send ciphertext.
+    internal static int LastUserTurn(JsonElement items)
+    {
+        int index = 0, last = -1;
+        foreach (var item in items.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Object &&
+                (!item.TryGetProperty("type", out var kind) || kind.ValueKind == JsonValueKind.String && kind.ValueEquals("message")) &&
+                item.TryGetProperty("role", out var role) && role.ValueKind == JsonValueKind.String && role.ValueEquals("user") &&
+                item.TryGetProperty("content", out var parts) && parts.ValueKind == JsonValueKind.Array &&
+                parts.EnumerateArray().Any(p => p.ValueKind == JsonValueKind.Object &&
+                    p.TryGetProperty("type", out var type) && type.ValueKind == JsonValueKind.String && type.ValueEquals("input_text") &&
+                    p.TryGetProperty("text", out var text) && text.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(text.GetString())))
+                last = index;
+            index++;
+        }
+        return last;
     }
 
     // Reviewed against openai/codex rust-v0.180.0, protocol/src/models.rs

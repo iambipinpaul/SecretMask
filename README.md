@@ -129,7 +129,13 @@ Codex also replays earlier calls when it launches another reviewer. To keep thos
 
 A short value may also overlap the fixed `/root` prefix in Codex addresses. The gateway preserves this prefix for a verified address, its exact generated routing label, and the corresponding spawn result tied to the original call ID. Secret matches in dynamic task names and message bodies still get scanned. A path copied into a prompt or general tool output receives no exception.
 
-The gateway holds up to 1,024 handoff records in memory for two hours each. Records contain routing information, timestamps, overlap counts and fingerprints. The gateway does not save the handoff text. Thread headers help scope the check but do not authenticate the local caller. Only a completed upstream event can register a handoff. A restart, expiry, missing routing information or unsupported stream can leave a matching handoff unverifiable. If that happens, start a fresh reviewer. Replaying an old chat cannot establish trust. Preview and block modes do not use this exception.
+**After a restart**, the live gateway can verify a previously delivered handoff again. It stores up to 1,024 records in `handoffs-v1.bin` in its private state directory. Each record expires seven days after the original provider event. Retries do not extend that period. Pending spawns stay in memory for at most two hours and cannot be claimed after restart.
+
+The encrypted, authenticated file contains routing metadata, timestamps and fingerprints. It stores no prompts, handoff bodies or secret values. The gateway checks the exact positions and lengths of short matches again on replay. Keep the gateway key and state directory private. Anyone with the same filesystem access as the gateway can access this state. Missing, damaged or unreadable records grant no trust. Preview and block modes never use the file.
+
+**Resuming an older chat** can work even without a saved record. When a direct subagent reply precedes a later user message in the parent chat, a short collision in its unverified encrypted part causes SecretMask to omit that part from the outgoing history. The readable reply still goes through normal masking. The model loses any context that was only in the omitted part. The local transcript stays intact. This fallback does not apply to a new handoff, an approval review, a long secret match or malformed content. If a current handoff is blocked, start a fresh reviewer.
+
+Only a completed upstream event can establish trust. A thread header scopes the check but does not authenticate the local caller. Replaying old chat history never registers a handoff.
 
 ### Numbers in Codex history
 

@@ -141,6 +141,16 @@ sealed class OfflineProvider : HttpMessageHandler
     {
         string envelope = new string('x', 128) + "180" + new string('z', 121);
         if (body.Contains("test-canary-79031")) return new(HttpStatusCode.BadRequest);
+        if (step == "legacy")
+        {
+            static bool Reply(JsonElement i) => i.TryGetProperty("type", out var type) && type.ValueEquals("agent_message");
+            var incoming = Incoming.Value.GetProperty("input").EnumerateArray().Where(Reply).ToArray();
+            var sent = input.Where(Reply).ToArray();
+            if (incoming.Length != 9 || incoming.Any(x => x.GetProperty("content").GetArrayLength() != 2) ||
+                sent.Length != 9 || sent.Any(x => x.GetProperty("content").GetArrayLength() != 1 ||
+                    !x.GetProperty("content")[0].GetProperty("text").ValueEquals("Review result [SECRET]")))
+                return new(HttpStatusCode.BadRequest);
+        }
         if (input.Any(i => i.TryGetProperty("type", out var kind) && kind.ValueEquals("agent_message") &&
             i.GetProperty("content").EnumerateArray().Any(p => p.TryGetProperty("encrypted_content", out var value) &&
             value.ValueEquals(envelope))))

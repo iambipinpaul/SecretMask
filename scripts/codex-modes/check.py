@@ -1,9 +1,12 @@
 """Exercise the real Codex app-server protocol inside an offline disposable container."""
+from contextlib import contextmanager
+from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
 import shlex
 import signal
+import ssl
 import subprocess
 import tempfile
 import time
@@ -68,6 +71,16 @@ def exercise(proc, home):
     resumed = call("thread/resume", threadId=first)["thread"]["id"]
     assert resumed == first
     chat(resumed, "resume")
+    # Import only fictional, pre-upgrade replies. No provider stream has ever
+    # attested to these encrypted parts. Resume through the real app-server.
+    old = [{"type": "agent_message", "id": f"amsg_0195a6ce-12d7-7bc3-8151-419aaaaaaab{i}",
+            "author": "/root/review", "recipient": "/root", "content": [
+                {"type": "input_text", "text": "Review result test-canary-79031"},
+                {"type": "encrypted_content", "encrypted_content": "a" * 128 + "180" + "z" * 121}]}
+           for i in range(9)]
+    call("thread/inject_items", threadId=first, items=old)
+    chat(call("thread/resume", threadId=first)["thread"]["id"], "legacy")
+    print("PASS pre-upgrade chat with nine protected replies and readable canaries")
     fresh = call("thread/start", model=models[0], cwd=str(home / "work"))["thread"]["id"]
     assert fresh not in (first, fork)
     write_fixture("root", fresh[:4])
@@ -138,6 +151,70 @@ def exercise(proc, home):
     print("PASS", len(cases), "turns including reviewer errors, blocked action, schema collision and recovery.", compactions, "compactions")
 
 
+@contextmanager
+def offline_gateway(env, major):
+    address = Path("address")
+    address.unlink(missing_ok=True)
+    with subprocess.Popen(["dotnet", f"bin/Debug/net{major}.0/Modes.dll"], env=env, stdout=subprocess.DEVNULL) as gateway:
+        try:
+            for _ in range(200):
+                if gateway.poll() is not None:
+                    raise RuntimeError("Offline gateway exited")
+                if address.exists() and address.stat().st_size:
+                    url = address.read_text()
+                    assert url.startswith("https://127.0.0.1:")
+                    yield url
+                    return
+                time.sleep(0.05)
+            raise RuntimeError("Offline gateway did not start")
+        finally:
+            gateway.terminate()
+
+
+def check_restart(env, major):
+    # Reuse the first process's TLS identity, session and exact provider-issued
+    # message. Never send a second spawn event to prime the restarted gateway.
+    parent = "0195a6ce-12d7-7bc3-8151-4191804adabe"
+    child = "0195a6ce-12d7-7bc3-8151-4191804adabf"
+    write_fixture("root")
+    Path("case").write_text("threads\nspawn")
+    Path("observed").write_text("")
+    tls = ssl.create_default_context(cafile="identity/ca.crt")
+    headers = {"X-SecretMask-Key": "Bearer " + Path("identity/gateway.key").read_text().strip(),
+               "Authorization": "Bearer synthetic-only", "Content-Type": "application/json",
+               "ChatGPT-Account-ID": "894c4dda-e4b6-4204-9374-d859d7468768", "Session-ID": parent}
+
+    def post(url, item, reviewer=False):
+        route = {"Thread-ID": child, "X-Codex-Parent-Thread-ID": parent} if reviewer else {"Thread-ID": parent}
+        conn = HTTPSConnection(url.removeprefix("https://"), context=tls, timeout=10)
+        try:
+            body = json.dumps({"stream": True, "prompt_cache_key": parent, "input": [item]})
+            conn.request("POST", "/v1/responses", body, headers | route)
+            response = conn.getresponse()
+            return response.status, response.read().decode()
+        finally:
+            conn.close()
+
+    with offline_gateway(env, major) as url:
+        status, stream = post(url, {"role": "user", "content": "Review test-canary-79031"})
+        assert status == 200
+        events = (json.loads(line[6:]) for line in stream.splitlines() if line.startswith("data: "))
+        call = next(e["item"] for e in events if e["type"] == "response.output_item.done")
+        payload = json.loads(call["arguments"])["message"]
+        assert "180" in payload
+        message = {"type": "agent_message", "id": "amsg_" + child, "author": "/root", "recipient": "/root/review",
+                   "content": [{"type": "input_text", "text": "Message Type: NEW_TASK\nTask name: /root/review\n"
+                                "Sender: /root\nPayload:\ntest-canary-79031"},
+                               {"type": "encrypted_content", "encrypted_content": payload}]}
+        assert post(url, message, reviewer=True)[0] == 200
+    with offline_gateway(env, major) as url:
+        assert post(url, message, reviewer=True)[0] == 200, "verified reviewer handoff lost on restart"
+        message["content"][1]["encrypted_content"] = payload[:-1] + "y"
+        assert post(url, message, reviewer=True)[0] == 422
+    assert Path("observed").read_text().splitlines() == ["child-received", "child-received", "local-422"]
+    print("PASS reviewer replay across process restart, masked canary and rejected altered handoff")
+
+
 def main():
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp:
@@ -156,16 +233,9 @@ def main():
             <EnableDefaultContentItems>false</EnableDefaultContentItems></PropertyGroup></Project>""")
         subprocess.run(["dotnet", "build", "--disable-build-servers", "--configfile", "NuGet.Config", "-v:q"], env=env, check=True)
         write_fixture()
-        with subprocess.Popen(["dotnet", f"bin/Debug/net{major}.0/Modes.dll"], env=env, stdout=subprocess.DEVNULL) as gateway:
-            try:
-                for _ in range(200):
-                    if Path("address").exists() and Path("address").stat().st_size:
-                        break
-                    time.sleep(0.05)
-                address = Path("address").read_text()
-                assert address.startswith("https://127.0.0.1:")
-                Path("work").mkdir()
-                Path("config.toml").write_text(f"""model_provider="offline"
+        with offline_gateway(env, major) as address:
+            Path("work").mkdir()
+            Path("config.toml").write_text(f"""model_provider="offline"
 [model_providers.offline]
 name="Offline"
 wire_api="responses"
@@ -178,16 +248,15 @@ env_key="TEST_AUTH"
 X-SecretMask-Key="Bearer {Path('identity/gateway.key').read_text().strip()}"
 ChatGPT-Account-ID="894c4dda-e4b6-4204-9374-d859d7468768"
 """)
-                env.update(TEST_AUTH="synthetic-only", CODEX_CA_CERTIFICATE=str(home / "identity/ca.crt"))
-                with subprocess.Popen(["codex", "app-server"], cwd="work", env=env, stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
-                    try:
-                        signal.alarm(300)
-                        exercise(proc, home)
-                    finally:
-                        proc.terminate()
-            finally:
-                gateway.terminate()
+            env.update(TEST_AUTH="synthetic-only", CODEX_CA_CERTIFICATE=str(home / "identity/ca.crt"))
+            with subprocess.Popen(["codex", "app-server"], cwd="work", env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
+                try:
+                    signal.alarm(300)
+                    exercise(proc, home)
+                finally:
+                    proc.terminate()
+        check_restart(env, major)
 
 
 main()

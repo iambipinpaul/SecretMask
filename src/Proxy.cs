@@ -14,7 +14,7 @@ internal sealed partial class Proxy
     readonly HttpClient upstream;
     readonly SecretIndex index;
     readonly GatewayState? gateway;
-    readonly AgentHandoffs handoffs = new(TimeProvider.System);
+    readonly AgentHandoffs handoffs;
 
     static readonly string[] CodexHeaders =
     [
@@ -30,6 +30,7 @@ internal sealed partial class Proxy
         this.settings = settings;
         this.upstream = upstream;
         this.gateway = gateway;
+        handoffs = new(TimeProvider.System, settings.Preview || settings.Block ? null : gateway);
         index = new(settings);
         // Fresh dev containers need to finish SSH startup before the user can
         // provision secrets. Every request must still pass Refresh() below.
@@ -179,7 +180,7 @@ internal sealed partial class Proxy
             if (id != null && aliases.TryGetValue(id, out var alias)) cacheKey = (id, alias);
         }
         var result = filter.Filter(input.ToArray(), codex: chatGpt, allowSmart: !strictBlock,
-            verify: route != null ? item => handoffs.Verify(route, filter, item) : null, cacheKey: cacheKey);
+            verify: route != null ? (item, historical) => handoffs.Verify(route, filter, item, historical) : null, cacheKey: cacheKey);
         bool block = result.Matches > 0 && strictBlock;
         if (settings.Preview)
         {
