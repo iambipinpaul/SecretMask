@@ -13,7 +13,7 @@ internal static class CacheRoutingChecks
     const string Password = "test-only-password";
     const string Responses = "/v1/responses";
 
-    sealed record Capture(string Body, string? Session, string? ThreadId, string? Parent, string? RequestId,
+    sealed record Capture(string Target, string Body, string? Session, string? ThreadId, string? Parent, string? RequestId,
         string? AccountId, string? Extra)
     {
         public string? CacheKey
@@ -28,15 +28,22 @@ internal static class CacheRoutingChecks
 
     sealed class Sink : HttpMessageHandler
     {
+        public int Calls;
         public readonly List<Capture> Requests = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
+            // Count even a malformed request that throws while we read the headers.
+            Interlocked.Increment(ref Calls);
+            if (req.Method != HttpMethod.Post || req.Headers.Authorization?.ToString() != "Bearer fictional" ||
+                req.Headers.Contains(GatewayState.Header)) throw new Exception("Unexpected cache request credentials.");
             string? Header(string name) => req.Headers.TryGetValues(name, out var values) ? values.Single() : null;
-            var request = new Capture(await req.Content!.ReadAsStringAsync(ct), Header("Session-ID"), Header("Thread-ID"),
+            var request = new Capture(req.RequestUri!.AbsoluteUri, await req.Content!.ReadAsStringAsync(ct),
+                Header("Session-ID"), Header("Thread-ID"),
                 Header("X-Codex-Parent-Thread-ID"), Header("X-Client-Request-ID"), Header("ChatGPT-Account-ID"),
                 Header("X-Codex-Turn-Metadata"));
             lock (Requests) Requests.Add(request);
-            return new(HttpStatusCode.OK) { Content = new StringContent("{}") };
+            // The caller can identify its reply even if two complete requests trade places.
+            return new(HttpStatusCode.OK) { Content = new StringContent(request.Body) };
         }
     }
 
@@ -54,7 +61,7 @@ internal static class CacheRoutingChecks
         var proxy = new Proxy(settings, client, identity);
         async Task<int> Send(string? thread = Thread, string? session = Thread, string? key = Thread,
             string? parent = null, string account = Account, string path = Responses,
-            string? body = null, bool repeat = false)
+            string? body = null, bool repeat = false, bool expectSingleForward = true, string? expectedEcho = null)
         {
             var ctx = new DefaultHttpContext();
             var req = ctx.Request;
@@ -78,8 +85,23 @@ internal static class CacheRoutingChecks
             body ??= JsonSerializer.Serialize(new { prompt_cache_key = key, input = "PIN " + Pin + " " + Password,
                 client_metadata = new { note = Password, clean = "keep" }, stream = true });
             req.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
-            ctx.Response.Body = new MemoryStream();
+            using var response = new MemoryStream();
+            ctx.Response.Body = response;
+            // Only read Last() after a fresh capture. Concurrent sends are checked as a batch.
+            int prior = expectSingleForward ? sink.Requests.Count : 0;
+            int attempts = sink.Calls;
             await proxy.Handle(ctx);
+            if (expectSingleForward && (ctx.Response.StatusCode != 200 || sink.Calls != attempts + 1 ||
+                sink.Requests.Count != prior + 1))
+                throw new Exception($"Expected one forwarded cache request, got status {ctx.Response.StatusCode}.");
+            if (expectedEcho != null && Encoding.UTF8.GetString(response.ToArray()) != expectedEcho)
+                throw new Exception("Concurrent caller did not receive its own masked request back.");
+            if (ctx.Response.StatusCode >= 400)
+            {
+                var error = Encoding.UTF8.GetString(response.ToArray());
+                if (error.Contains(Pin) || error.Contains(Password) || error.Contains(token))
+                    throw new Exception("Cache rejection echoed sensitive input.");
+            }
             return ctx.Response.StatusCode;
         }
 
@@ -93,6 +115,22 @@ internal static class CacheRoutingChecks
             Last().AccountId == Account && Last().Extra == null, "alias and request stay clear of protected values");
         await Send(path: "/v1/responses/compact");
         check(Last().CacheKey == alias && Last().Session == alias, "compaction keeps the same masked cache identity");
+        const string upstream = "https://chatgpt.com/backend-api/codex/responses";
+        foreach (var (path, target, model, effort) in new[]
+        {
+            (Responses, upstream, "gpt-6.2-sol", "medium"),
+            (Responses + "/compact", upstream + "/compact", "gpt-6.2-sol", "medium"),
+            (Responses, upstream, "gpt-6.3-astra", "high")
+        })
+        {
+            var request = new { model, reasoning = new { effort }, prompt_cache_key = Thread, input = "retry " + Password };
+            await Send(path: path, body: JsonSerializer.Serialize(request));
+            var expected = new { model, reasoning = new { effort }, prompt_cache_key = alias, input = "retry [SECRET]" };
+            check(Last().Target == target && Last().AccountId == Account && Last().Extra == null &&
+                Last().Body == JsonSerializer.Serialize(expected) &&
+                Last().ThreadId == alias && Last().Session == alias && Last().RequestId == alias,
+                $"model and effort survive with one masked cache identity for {model} at {path}");
+        }
         await Send(Sibling, Sibling, Sibling);
         var sibling = Last().CacheKey;
         await Send(Sibling, Thread, Thread, Thread);
@@ -129,22 +167,45 @@ internal static class CacheRoutingChecks
             output = new { prompt_cache_key = Thread, text = Thread } } } }));
         check(!Last().Body.Contains(alias) && !Last().Body.Contains(Pin) && Last().Body.Contains("[SECRET]"),
             "tool output and nested keys are data even when they contain the exact thread ID");
-        int before = sink.Requests.Count;
-        check(await Send(repeat: true) == 422 && await Send(body: """{"prompt_cache_key":"a","prompt_cache_key":"b"}""") == 422 &&
-            sink.Requests.Count == before, "duplicate routing and cache fields never forward");
+        int before = sink.Calls;
+        check(await Send(repeat: true, expectSingleForward: false) == 422 &&
+            await Send(body: """{"prompt_cache_key":"a","prompt_cache_key":"b"}""", expectSingleForward: false) == 422 &&
+            sink.Calls == before, "duplicate routing and cache fields never forward");
         proxy = new Proxy(settings with { Block = true }, client, identity);
-        check(await Send() == 403 && sink.Requests.Count == before, "strict block mode still stops matching prompts");
+        check(await Send(expectSingleForward: false) == 403 && sink.Calls == before, "strict block mode still stops matching prompts");
         proxy = new Proxy(settings with { Preview = true }, client, identity);
-        check(await Send() == 200 && sink.Requests.Count == before, "offline preview never forwards");
+        check(await Send(expectSingleForward: false) == 200 && sink.Calls == before, "offline preview never forwards");
         proxy = new Proxy(settings, client, identity);
-        int offset = sink.Requests.Count;
-        var requests = Enumerable.Range(0, 128).Select(n => Task.Run(async () =>
+        // Establish each session's alias independently of the concurrent requests.
+        var sessions = new (string Id, string Alias)[16];
+        for (int i = 0; i < sessions.Length; i++)
         {
-            string id = Thread[..^5] + (n % 16).ToString("x5");
-            return await Send(id, id, id, path: n % 3 == 0 ? "/v1/responses/compact" : Responses);
-        }));
+            string id = Thread[..^5] + i.ToString("x5");
+            await Send(id, id, id);
+            sessions[i] = (id, Last().CacheKey ?? throw new Exception("Missing session alias."));
+        }
+
+        int offset = sink.Requests.Count;
+        int batchStart = sink.Calls;
+        var expectedBatch = new HashSet<Capture>();
+        var requests = new List<Task<int>>();
+        for (int n = 0; n < 128; n++)
+        {
+            var (id, key) = sessions[n % sessions.Length];
+            string suffix = n % 3 == 0 ? "/compact" : "";
+            string marker = $"request {n} PIN ";
+            var original = JsonSerializer.Serialize(new { prompt_cache_key = id, input = marker + Pin + " " + Password,
+                client_metadata = new { note = Password, clean = "keep" }, stream = true });
+            var masked = JsonSerializer.Serialize(new { prompt_cache_key = key, input = marker + "[SECRET] [SECRET]",
+                client_metadata = new { clean = "keep" }, stream = true });
+            expectedBatch.Add(new(upstream + suffix, masked, key, key, null, key, Account, null));
+            requests.Add(Task.Run(() => Send(id, id, id, path: Responses + suffix, body: original,
+                expectSingleForward: false, expectedEcho: masked)));
+        }
         var statuses = await Task.WhenAll(requests);
         var batch = sink.Requests.Skip(offset).ToArray();
+        check(sink.Calls == batchStart + 128 && expectedBatch.Count == 128 && expectedBatch.SetEquals(batch),
+            "every concurrent prompt reaches its own session and endpoint exactly once");
         var groups = batch.GroupBy(r => r.CacheKey).ToArray();
         check(statuses.All(s => s == 200) && batch.Length == 128 && groups.Length == 16 &&
             groups.All(g => g.Key != null && g.Count() == 8 && g.All(r => r.Session == g.Key &&
