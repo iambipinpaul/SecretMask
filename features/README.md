@@ -183,6 +183,8 @@ devcontainer features test --project-folder features -f secretmask --skip-autoge
 
 [The workflow](../.github/workflows/features.yml) builds and exercises each pair on its own Linux architecture. It combines all four binaries into one Feature and checks installed hashes, both configuration options, SSH shell startup and live discovery on Ubuntu 24.04 and 26.04 with synthetic data. The integration tests use a simulated ChatGPT backend. No subscription credentials are required for CI.
 
-Pull requests run tests only. A successful push to private `main` or manual run on that branch uses the official Dev Containers action to publish the Feature and collection with the repository's built-in token. A read-only job verifies both packages are private, installs the exact version from GHCR and tests preview and live startup.
+Pull requests and pushes to `main` build and test the Feature without publishing. Existing private packages keep their pinned versions. To try changes from this checkout, build locally using the commands above.
+
+Publication requires a manual workflow run on `main` in the original private repository. On a public repository the release jobs stay disabled. When publication runs, a read-only job verifies both packages are private, installs the exact version from GHCR and tests preview and live startup.
 
 For a new release, increment `version` in [devcontainer-feature.json](src/secretmask/devcontainer-feature.json) and update the current examples here. Already published exact versions are skipped. Binaries and checksums are generated in CI and excluded from Git.
