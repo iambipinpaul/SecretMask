@@ -51,5 +51,6 @@
     "CODEX_CA_CERTIFICATE": "/usr/local/share/secretmask/ca.crt"
   },
   "installsAfter": ["ghcr.io/devcontainers/features/common-utils"],
+  "entrypoint": "/usr/local/share/secretmask/entrypoint.sh",
   "postStartCommand": ["/usr/local/bin/secretmask-gateway", "start"]
 }

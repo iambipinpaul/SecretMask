@@ -67,6 +67,7 @@ dest=/usr/local/share/secretmask
 install -d -m 0755 "$dest" /usr/local/bin
 install -m 0755 "$binary" /usr/local/bin/secretmask
 install -m 0755 gateway.sh /usr/local/bin/secretmask-gateway
+install -m 0755 entrypoint.sh supervise.sh "$dest/"
 ln -sfn secretmask-gateway /usr/local/bin/secretmask-preview
 install -m 0644 demo.json smart-demo.json verify.py checksums.txt "$dest/"
 printf '%s\n' "$keys" > "$dest/smart-keys"

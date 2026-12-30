@@ -95,16 +95,19 @@ if [[ "$configure" == true ]]; then
     python3 -I "$assets/verify.py" "$config" "$base/provider.toml"
     [[ "${CODEX_CA_CERTIFICATE:-}" == "$ca" ]] || fail 'Check the CODEX_CA_CERTIFICATE container environment variable.'
 fi
-if ! health; then
-    nohup "$app" --chatgpt --state-dir "$state" --port 5279 "${options[@]}" \
+# Hand the lifetime lock to the detached supervisor, never the startup lock.
+exec 8>>"$base/supervisor.lock"
+if flock -w 0.2 8; then
+    nohup setsid "$assets/supervise.sh" "$app" --chatgpt --state-dir "$state" --port 5279 "${options[@]}" \
         </dev/null >/dev/null 2>&1 9>&- &
-    child=$!
+fi
+exec 8>&-
+if ! health; then
     for step in {1..60}; do
-        kill -0 "$child" 2>/dev/null || fail "The $mode gateway exited. Check port 5279 and the private state directory."
-        if health; then break; fi
         sleep 0.2
+        if health; then break; fi
     done
-    health || fail "The $mode gateway did not become ready."
+    health || fail "The $mode gateway did not become ready. Check port 5279 and the private state directory."
 fi
 if [[ "$waiting" == true ]]; then
     echo "SecretMask: $blocked" >&2
