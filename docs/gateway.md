@@ -9,7 +9,10 @@ Only requests routed through SecretMask are checked. You can also supply a trust
 | Mode | Address | Live authentication |
 | --- | --- | --- |
 | [Codex with ChatGPT sign-in](#codex-with-chatgpt-sign-in) | `https://127.0.0.1:5279/v1` | Codex supplies your ChatGPT credential. A helper supplies a separate local gateway key. |
-| [API clients](#connect-an-api-key-client) | `http://127.0.0.1:5278/v1` | Caller-supplied provider key and standard API billing. |
+| [Copilot CLI, CodeAlta or Claude Code alongside Codex](clients.md#dev-container) | `https://127.0.0.1:5279/api/v1` | Opt in with `--api-clients`. The launcher supplies a local gateway key. Each provider requires its own API key. |
+| [Grok Build alongside Codex](clients.md#dev-container) | `https://127.0.0.1:5279/api/grok/v1` | Use `--api-clients`, the local gateway key and `XAI_API_KEY`. |
+| [Standalone Grok Build](clients.md#grok-build) | `http://127.0.0.1:5278/grok/v1` | Grok API key and standard API billing. |
+| [Standalone API clients](#connect-an-api-key-client) | `http://127.0.0.1:5278/v1` | Caller-supplied provider key and standard API billing. |
 
 ```text
 ASP.NET Core / Aspire ──reads──► original secrets ──► your services
@@ -56,7 +59,7 @@ In PowerShell use the following command.
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:5278/v1/responses -ContentType application/json -Body '{"input":"Login failed for pear-demo-4827"}'
 ```
 
-Expect `{"preview":true,"forwarded":false,"matches":1,"decision":"mask"}`. In preview mode the proxy returns a count and decision locally. Streaming Responses API clients such as Codex get a local status message. Other streaming clients may report a protocol error in preview. Stop the process with Ctrl+C.
+Expect `{"preview":true,"forwarded":false,"matches":1,"decision":"mask"}`. Streaming Responses, Chat Completions and Anthropic Messages clients get a local status message in their own format. Non-streaming Chat Completions and Messages replies include the same decision fields and a local assistant message. Preview reports zero tokens for `/v1/messages/count_tokens` because no tokenizer or provider runs. [Try the three CLIs offline](clients.md#standalone-preview). Stop the process with Ctrl+C.
 
 ## Run from source
 
@@ -146,7 +149,7 @@ The catalog follows [Codex's Responses item prefixes](https://github.com/openai/
 
 Codex needs to replay [reasoning](https://developers.openai.com/api/docs/guides/reasoning) and [compaction](https://developers.openai.com/api/docs/guides/compaction) state unchanged. In a direct input item, a short overlap in `encrypted_content` can pass when the item has the expected ID and a long URL-safe encoded value with valid length and padding. A reasoning item also needs a summary array. These format checks are SecretMask heuristics. They cannot prove that a provider issued the data. A short value in a matching envelope can reach the provider unchanged. A match of five or more characters in that field still blocks the request.
 
-By default, prompts, summaries and tool output mask short values, even inside ordinary words and branch names. When function arguments or tool results contain a JSON string with escapes, the gateway checks one additional JSON layer. Duplicate fields in Codex requests, sensitive tool names, unsafe numeric substitutions or changes to a proposed local shell action stop forwarding. API-key mode retains its original checks.
+By default, prompts, summaries and tool output mask short values, even inside ordinary words and branch names. The gateway checks one additional JSON layer in supported function arguments and tool results. Duplicate request fields, matching tool names or linked call IDs, and unsafe numeric substitutions can stop forwarding. Codex also protects proposed local shell actions. Its special rules for generated IDs, cache routing and optional numeric controls only apply on the ChatGPT route.
 
 ### Codex prompt caching
 
@@ -270,7 +273,13 @@ dotnet run/SecretMask.dll --file features/src/secretmask/smart-demo.json --smart
 
 ## Connect an API-key client
 
-Run the proxy first. Clients must send their model requests to it. Keep it running while working. To switch to live forwarding, stop it and run the same command **without** `--preview`. For example, to cover the default stores, run `dotnet run/SecretMask.dll --discover`. You can use `--port 5279` to change the port if you also change the client settings. To stop using the proxy, restore your previous client settings and restart the client.
+Start with the [offline examples for Copilot CLI, CodeAlta, Grok Build and Claude Code](clients.md). Keep the proxy running while working. To switch the standalone listener to live forwarding, stop it and run the same command **without** `--preview`. For example, to cover the default stores, run `dotnet run/SecretMask.dll --discover`. You can use `--port` to change the port if you also change the client settings. To stop using the proxy, restore your previous client settings and restart the client.
+
+### Share the HTTPS gateway with Codex
+
+Set `apiClients` to `true` in the [Dev Container Feature](clients.md#dev-container), or add `--api-clients` to the `--chatgpt --state-dir DIR` command. The gateway adds the API routes under `/api/v1` and `/api/grok/v1`. It keeps `/v1` for Codex with ChatGPT sign-in. All model requests on this listener need the private `X-SecretMask-Key` header, including preview. This header stays local. Trust the public CA and let the launchers supply the header. Never paste the private key into a client profile.
+
+In live mode the API routes also need a provider credential. Use `Authorization: Bearer …` with an OpenAI key for Responses or Chat Completions. Use the same header with a Grok API key for Grok Responses. Use `x-api-key` with an Anthropic key for Messages. There is no API model discovery or automatic fallback to another provider. Choose a supported model in the client.
 
 ### Codex CLI with an API key
 
@@ -278,16 +287,20 @@ Merge [examples/codex.toml](../examples/codex.toml) into your user-level `~/.cod
 
 Live calls in this mode require your provider API key. For subscription use, choose the separate [ChatGPT gateway](#codex-with-chatgpt-sign-in). [Codex provider configuration](https://developers.openai.com/codex/config-advanced/#custom-model-providers)
 
+### Grok Build with an API key
+
+Use the [Grok Build example](clients.md#grok-build) and supply `XAI_API_KEY` in live mode. The dedicated `/grok/v1` base accepts Grok keys beginning with `xai-`. It maps only Responses and compaction to [the Grok API](https://docs.grok.com/developers/rest-api-reference/inference/responses) at `https://api.grok.com/v1`. The gateway never chooses a destination from the model name.
+
 ### Claude Code with an API key
 
-Merge [examples/claude.json](../examples/claude.json) into your user settings, or set `ANTHROPIC_BASE_URL=http://127.0.0.1:5278` in the launching environment. Use `ANTHROPIC_API_KEY` for API-key authentication. This prototype accepts the Anthropic `x-api-key` header only. It blocks matches by default because [Anthropic warns that body changes can break conversation signatures](https://code.claude.com/docs/en/llm-gateway-protocol). The experimental `--mask-anthropic` option masks ordinary text matches, with possible compatibility errors. Use `--block` for blocking on both providers.
+For standalone use, set `ANTHROPIC_BASE_URL=http://127.0.0.1:5278` in the launching environment or merge [examples/claude.json](../examples/claude.json) into your user settings. Use `ANTHROPIC_API_KEY`. SecretMask accepts the Anthropic `x-api-key` header only. It blocks matches by default because [body changes can break conversation signatures](https://code.claude.com/docs/en/llm-gateway-protocol). The experimental `--mask-anthropic` option masks ordinary text matches, with possible compatibility errors. Use `--block` for blocking on both providers.
 
 ## Limits and trust
 
 - This reduces accidental disclosure in routed text. A local agent with permission to read the files can still see their contents. Direct network traffic, telemetry, separate tools and clients in a Dev Container can bypass this listener. A container's loopback is separate.
-- Model submissions must use uncompressed UTF-8 JSON up to 8 MiB. In API-key mode, routes are `/v1/responses`, `/v1/responses/compact`, `/v1/chat/completions`, `/v1/messages` and `/v1/messages/count_tokens`. The Anthropic routes also accept `?beta=true`. WebSockets and recognized attachment formats are rejected. Audio, images and arbitrary binary content cannot be scanned.
+- Model submissions must use uncompressed UTF-8 JSON up to 8 MiB. In API-key mode, routes are `/v1/responses`, `/v1/responses/compact`, `/v1/chat/completions`, `/v1/messages` and `/v1/messages/count_tokens`. Grok has separate `/grok/v1/responses` and `/grok/v1/responses/compact` routes. The Anthropic routes also accept `?beta=true`. WebSockets and recognized attachment formats are rejected. Audio, images and arbitrary binary content cannot be scanned.
 - Split, transformed, encoded or unregistered secrets may be missed. Some JSON escape forms are matched. No guarantee covers every representation. Matching protocol fields, numeric tokens and signed fields may force a block. The proxy never restores credentials in responses.
-- API-key mode has no separate local authentication. Other local processes could infer matches. The proxy forwards the provider key in the authentication header to its fixed API origin over HTTPS. Never use a ChatGPT token in API-key mode. SecretMask does not persist provider credentials, prompts or replies. The local client and OS can retain their own records.
+- The standalone HTTP listener has no separate local authentication. Other local processes could infer matches. The proxy forwards the provider key in the authentication header to its fixed API origin over HTTPS. Never use a ChatGPT token in API-key mode. SecretMask does not persist provider credentials, prompts or replies. The local client and OS can retain their own records.
 - Refresh costs grow with the number of projects. Limits are 4 MiB per secret file, 16,384 collected values and 4,194,304 characters across the retained values. Use specific trusted files when needed.
 
 ## Build and verify

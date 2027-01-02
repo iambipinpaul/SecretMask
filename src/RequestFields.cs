@@ -11,20 +11,42 @@ internal static class RequestFields
     internal enum Part
     {
         Data, Request, Input, Content, Summary, ClientMetadata, ItemMetadata,
-        Tool, Schema, Properties, Definitions, Reasoning, TextOptions, ChatMessage, ChatContent
+        Tool, Schema, Properties, Definitions, Reasoning, TextOptions, ChatMessage, ChatContent,
+        ChatToolCall, ChatFunction, ToolResultContent
     }
 
-    internal static Part Child(Part parent, JsonElement item, JsonProperty field)
+    static bool IsFunctionOutput(string? kind) => kind is "function_call_output" or "custom_tool_call_output";
+
+    // The same tool result can be a JSON string or a list of text blocks.
+    internal static Handling ApiToolData(Part part, string? kind, JsonElement item, string name) =>
+        (part, name) switch
+        {
+            (Part.ChatFunction, "arguments") => Handling.Arguments,
+            (Part.Input, "arguments") when kind == "function_call" => Handling.Arguments,
+            (Part.Input, "output") when IsFunctionOutput(kind) => Handling.Result,
+            (Part.ChatMessage, "content") when item.TryGetProperty("role", out var role) &&
+                role.ValueKind == JsonValueKind.String && role.GetString() is "tool" or "function" => Handling.Result,
+            (Part.ChatContent, "content") when kind == "tool_result" => Handling.Result,
+            (Part.ToolResultContent, "text") => Handling.Result,
+            _ => Handling.Text
+        };
+
+    internal static Part Child(Part parent, JsonElement item, JsonProperty field, bool codex, string? kind)
     {
         bool HasType(string name) => item.TryGetProperty("type", out var type) &&
             type.ValueKind == JsonValueKind.String && type.ValueEquals(name);
 
         if (field.Value.ValueKind == JsonValueKind.Array)
+        {
+            if (!codex && ApiToolData(parent, kind, item, field.Name) == Handling.Result)
+                return Part.ToolResultContent;
             return (parent, field.Name) switch
             {
                 (Part.Request, "input") => Part.Input,
                 (Part.Request, "messages") => Part.ChatMessage,
                 (Part.ChatMessage, "content") => Part.ChatContent,
+                (Part.ChatMessage, "tool_calls") when !codex => Part.ChatToolCall,
+                (Part.Request, "functions") when !codex => Part.Tool,
                 (Part.Request, "tools") => Part.Tool,
                 (Part.Input, "content") => Part.Content,
                 (Part.Input, "summary") when HasType("reasoning") => Part.Summary,
@@ -33,6 +55,7 @@ internal static class RequestFields
                 (Part.Schema, "anyOf" or "allOf" or "oneOf" or "prefixItems" or "items") => Part.Schema,
                 _ => Part.Data
             };
+        }
         if (field.Value.ValueKind != JsonValueKind.Object) return Part.Data;
         return (parent, field.Name) switch
         {
@@ -42,6 +65,7 @@ internal static class RequestFields
                 CodexProtocol.IsInputType(type.GetString()!) => Part.ItemMetadata,
             (Part.Request, "reasoning") => Part.Reasoning,
             (Part.Request, "text") => Part.TextOptions,
+            (Part.ChatMessage, "function_call") or (Part.ChatToolCall, "function") when !codex => Part.ChatFunction,
             (Part.Tool, "function") when HasType("function") => Part.Tool,
             (Part.Tool, "parameters" or "input_schema") => Part.Schema,
             (Part.Schema, "properties") => Part.Properties,
@@ -94,7 +118,19 @@ internal static class RequestFields
     {
         if (!IsDeclaration(part, field) && field.Name is "model" or "type" or "signature" or "encrypted_content" or "thinking")
             return true;
-        if (!codex) return false;
+        if (!codex) return part switch
+        {
+            Part.Request => field.Name is "tool_choice" or "function_call",
+            Part.Tool or Part.ChatFunction => field.Name == "name",
+            Part.ChatToolCall => field.Name == "id",
+            Part.ChatMessage => field.Name is "role" or "name" or "tool_call_id",
+            Part.ChatContent => field.Name is "id" or "name" or "tool_use_id" ||
+                kind == "redacted_thinking" && field.Name == "data",
+            // Ordinary API item IDs still use strict masking. Only tool
+            // references have to agree with a separate result in history.
+            Part.Input => field.Name is "role" or "call_id" or "name" or "namespace" or "encrypted_function_args",
+            _ => false
+        };
         return part switch
         {
             Part.Reasoning => field.Name is "context" or "effort" or "summary",
@@ -143,7 +179,7 @@ internal static class RequestFields
             if (name is "id" or "call_id") return Handling.Id;
             if (name == "encrypted_content" && CodexProtocol.IsReplayItem(kind)) return Handling.State;
             if (name == "arguments" && kind is "function_call" or "tool_search_call") return Handling.Arguments;
-            if (name == "output" && kind is "function_call_output" or "custom_tool_call_output") return Handling.Result;
+            if (name == "output" && IsFunctionOutput(kind)) return Handling.Result;
         }
 
         return (part, name) switch

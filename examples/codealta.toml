@@ -1,0 +1,6 @@
+# For the standalone API listener. Select secretmask:gpt-5.4 explicitly.
+[providers.secretmask]
+type = "openai-responses"
+api_url = "http://127.0.0.1:5278/v1"
+api_key_env = "OPENAI_API_KEY"
+single_model_id = "gpt-5.4"

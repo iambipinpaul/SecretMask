@@ -122,7 +122,7 @@ internal sealed class TextFilter
         int before = matches;
         int offset = 0;
         StringBuilder? result = null;
-        while (Find(text, offset, prose, verifiedPrefix) is (>= 0, _) and var match)
+        while (Find(text, offset, prose, verifiedPrefix) is ( >= 0, _) and var match)
         {
             result ??= new StringBuilder();
             result.Append(text, offset, match.Index - offset).Append(Mask);
@@ -139,17 +139,17 @@ internal sealed class TextFilter
         return Replace(text, ref matches, verifiedPrefix: verifiedPrefix);
     }
 
-    static JsonDocument ParseRequest(byte[] body, bool codex)
+    static JsonDocument ParseRequest(byte[] body)
     {
         // Decide the policy from the same unambiguous keys that will be forwarded.
-        try { return JsonDocument.Parse(body, new JsonDocumentOptions { AllowDuplicateProperties = !codex }); }
-        catch (JsonException) when (codex) { throw new UnsafePayload(Rejection.AmbiguousItem); }
+        try { return JsonDocument.Parse(body, new JsonDocumentOptions { AllowDuplicateProperties = false }); }
+        catch (JsonException) { throw new UnsafePayload(Rejection.AmbiguousItem); }
     }
 
     public Filtered Filter(byte[] body, bool codex = false, bool allowSmart = true,
         Func<JsonElement, bool, AgentHandoffs.Proof>? verify = null, (string Original, string Alias)? cacheKey = null)
     {
-        using var doc = ParseRequest(body, codex);
+        using var doc = ParseRequest(body);
         if (doc.RootElement.ValueKind != JsonValueKind.Object) throw new UnsafePayload();
         var request = new RequestWriter(this, agentNamespace, verify, cacheKey);
         using var output = new MemoryStream();
