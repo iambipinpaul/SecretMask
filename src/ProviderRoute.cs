@@ -9,40 +9,70 @@ internal sealed partial class ProviderRoute
 {
     const string CodexBackend = "https://chatgpt.com/backend-api/codex";
     const string Responses = "/v1/responses";
-    enum Provider { ChatGpt, OpenAI, Anthropic }
+    enum Provider { ChatGpt, OpenAI, Anthropic, Grok }
 
     readonly Provider provider;
     readonly string path;
     readonly string query;
+    readonly bool gateway;
 
-    ProviderRoute(Provider provider, string path, string query)
+    ProviderRoute(Provider provider, string path, string query, bool gateway)
     {
         this.provider = provider;
         this.path = path;
         this.query = query;
+        this.gateway = gateway;
     }
 
     internal bool IsModels => path == "/v1/models";
     internal bool IsResponses => path == Responses;
+    internal bool IsChatGpt => provider == Provider.ChatGpt;
     internal bool IsAnthropic => provider == Provider.Anthropic;
+    internal bool IsChatCompletions => path == "/v1/chat/completions";
+    internal bool IsCountTokens => path == "/v1/messages/count_tokens";
+
+    internal bool AllowsResponseHeader(string header)
+    {
+        string name = header.ToLowerInvariant();
+        if (name is "request-id" or "x-request-id" or "retry-after" or "etag" ||
+            name.StartsWith("x-ratelimit-", StringComparison.Ordinal)) return true;
+        if (IsAnthropic)
+            return name == "x-should-retry" || name.StartsWith("anthropic-ratelimit-unified-", StringComparison.Ordinal);
+        if (provider == Provider.Grok) return false;
+        if (name == "openai-model") return true;
+        return IsChatGpt && (name is "x-codex-turn-state" or "x-models-etag" or "x-codex-active-limit" ||
+            name.StartsWith("x-codex-primary-", StringComparison.Ordinal) ||
+            name.StartsWith("x-codex-secondary-", StringComparison.Ordinal));
+    }
 
     [GeneratedRegex(@"^\?client_version=[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z")]
     private static partial Regex VersionQuery();
 
-    internal static ProviderRoute? Match(HttpRequest request, bool chatGpt)
+    internal static ProviderRoute? Match(HttpRequest request, Settings settings)
     {
         string path = request.Path.Value ?? "";
         string query = request.QueryString.Value ?? "";
+        // Several providers use the Responses protocol with different credentials.
+        // Only the explicit /api prefix switches a TLS request to API-key mode.
+        bool chatGpt = settings.ChatGpt;
+        if (chatGpt && settings.ApiClients && path.StartsWith("/api/", StringComparison.Ordinal))
+        {
+            path = path[4..];
+            chatGpt = false;
+        }
+        ProviderRoute Select(Provider target) => new(target, path, query, settings.ChatGpt);
         return (request.Method, path) switch
         {
             ("GET", "/v1/models") when chatGpt && (query == "" || VersionQuery().IsMatch(query))
-                => new(Provider.ChatGpt, path, query),
+                => Select(Provider.ChatGpt),
             ("POST", Responses or "/v1/responses/compact") when query == ""
-                => new(chatGpt ? Provider.ChatGpt : Provider.OpenAI, path, query),
+                => Select(chatGpt ? Provider.ChatGpt : Provider.OpenAI),
+            ("POST", "/grok/v1/responses" or "/grok/v1/responses/compact") when !chatGpt && query == ""
+                => new(Provider.Grok, path["/grok".Length..], query, settings.ChatGpt),
             ("POST", "/v1/chat/completions") when !chatGpt && query == ""
-                => new(Provider.OpenAI, path, query),
+                => Select(Provider.OpenAI),
             ("POST", "/v1/messages" or "/v1/messages/count_tokens") when !chatGpt && query is "" or "?beta=true"
-                => new(Provider.Anthropic, path, query),
+                => Select(Provider.Anthropic),
             _ => null
         };
     }
@@ -53,6 +83,7 @@ internal sealed partial class ProviderRoute
         {
             Provider.ChatGpt => CodexBackend + path[3..],
             Provider.OpenAI => "https://api.openai.com" + path,
+            Provider.Grok => "https://api.grok.com" + path,
             Provider.Anthropic => "https://api.anthropic.com" + path,
             _ => throw new InvalidOperationException()
         };
@@ -64,11 +95,29 @@ internal sealed partial class ProviderRoute
         string auth = IsAnthropic ? "x-api-key" : "Authorization";
         var key = headers[auth];
         if (key.Count != 1 || key[0] is not { Length: > 0 } value) return false;
-        if (provider == Provider.ChatGpt && GatewayState.ContainsLocalKey(headers, value)) return false;
-        if (!IsAnthropic && (!AuthenticationHeaderValue.TryParse(value, out var bearer) ||
-            !bearer.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(bearer.Parameter) || bearer.Parameter.Any(c => char.IsWhiteSpace(c) || c == ',') ||
-            (provider == Provider.ChatGpt && bearer.Parameter.StartsWith("sk-", StringComparison.Ordinal)))) return false;
+        if (gateway && GatewayState.ContainsLocalKey(headers, value)) return false;
+        if ((gateway || provider == Provider.Grok) && !IsChatGpt && (headers.ContainsKey("ChatGPT-Account-ID") ||
+            headers.ContainsKey(IsAnthropic ? "Authorization" : "x-api-key"))) return false;
+        if (IsAnthropic)
+        {
+            if (value.Any(c => char.IsWhiteSpace(c) || c == ',')) return false;
+            if (value.StartsWith("xai-", StringComparison.Ordinal) ||
+                (gateway && !value.StartsWith("sk-ant-", StringComparison.Ordinal))) return false;
+        }
+        else
+        {
+            if (!AuthenticationHeaderValue.TryParse(value, out var bearer) ||
+                !bearer.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(bearer.Parameter) ||
+                bearer.Parameter.Any(c => char.IsWhiteSpace(c) || c == ',')) return false;
+            // Never send a Grok key to another provider or a provider key to Codex.
+            var parameter = bearer.Parameter;
+            if (parameter.StartsWith("xai-", StringComparison.Ordinal) != (provider == Provider.Grok)) return false;
+            bool apiKey = parameter.StartsWith("sk-", StringComparison.Ordinal);
+            if (IsChatGpt && apiKey) return false;
+            if (gateway && provider == Provider.OpenAI &&
+                (!apiKey || parameter.StartsWith("sk-ant-", StringComparison.Ordinal))) return false;
+        }
         return message.Headers.TryAddWithoutValidation(auth, value);
     }
 
@@ -82,7 +131,7 @@ internal sealed partial class ProviderRoute
             if (!IsModels) throw new UnsafePayload();
             message.RequestUri = new Uri(CodexBackend + "/models");
         }
-        if (preview) return null;
+        if (preview && IsChatGpt) return null;
 
         var aliases = !IsModels && cacheIdentity != null ? CacheAliases(headers, cacheIdentity, filter) : null;
         CopyHeaders(headers, message, filter, aliases);
@@ -130,14 +179,19 @@ internal sealed partial class ProviderRoute
     void CopyHeaders(IHeaderDictionary headers, HttpRequestMessage message, TextFilter filter,
         IReadOnlyDictionary<string, string>? aliases)
     {
-        string[] allowed = provider == Provider.ChatGpt ? CodexHeaders : IsAnthropic ? ["anthropic-version", "anthropic-beta"]
-            : ["OpenAI-Organization", "OpenAI-Project", "OpenAI-Beta"];
+        string[] allowed = provider switch
+        {
+            Provider.ChatGpt => CodexHeaders,
+            Provider.Anthropic => ["anthropic-version", "anthropic-beta"],
+            Provider.OpenAI => ["OpenAI-Organization", "OpenAI-Project", "OpenAI-Beta"],
+            _ => []
+        };
         foreach (var name in allowed)
         {
             if (!headers.TryGetValue(name, out var values)) continue;
             if (values.Count != 1) throw new UnsafePayload(Rejection.Header);
             var value = values.ToString();
-            if (provider == Provider.ChatGpt && GatewayState.ContainsLocalKey(headers, value))
+            if (gateway && GatewayState.ContainsLocalKey(headers, value))
                 throw new UnsafePayload(Rejection.Header);
             if (name == "ChatGPT-Account-ID" && value.Contains(',')) throw new UnsafePayload(Rejection.Header);
             if (filter.Contains(value))

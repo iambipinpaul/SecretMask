@@ -23,7 +23,7 @@ echo "${digest#sha256:}  $root/collection.json" | sha256sum -c
 version=$(jq -er '.features | select(length == 1 and .[0].id == "secretmask") | .[0].version' "$root/collection.json")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$version" == "${FEATURE_VERSION:-$version}" ]] || exit 1
 
-for scenario in preview resolute_preview resolute_live wait_for_secrets require_secret_files \
+for scenario in preview resolute_preview api_clients aot_api_clients live_api_clients resolute_live wait_for_secrets require_secret_files \
     aot_resolute_preview aot_resolute_live aot_strict_live smart_preview aot_smart_preview smart_live; do
     ref="ghcr.io/$FEATURE_NAMESPACE/secretmask:$version"
     # Exercise the README's floating minor tag with both implicit and explicit defaults.

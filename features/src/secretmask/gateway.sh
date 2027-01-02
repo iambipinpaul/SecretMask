@@ -34,6 +34,13 @@ case "$mode" in
     ;;
   *) fail 'Unknown gateway mode. Rebuild the container.' ;;
 esac
+api_clients=$(cat "$assets/api-clients")
+case "$api_clients:$(cat "$assets/mask-anthropic")" in
+    false:false) ;;
+    true:false) options+=(--api-clients) ;;
+    true:true) options+=(--api-clients --mask-anthropic) ;;
+    *) fail 'Unknown API client policy. Rebuild the container.' ;;
+esac
 if [[ -s "$assets/agent-namespace" ]]; then
     agent_namespace=$(cat "$assets/agent-namespace")
     if [[ -n "$agent_namespace" ]]; then options+=(--agent-namespace "$agent_namespace"); fi
@@ -66,14 +73,22 @@ health() {
     [[ "$response" == '{"service":"SecretMask","preview":'"$preview"'}200' ]]
 }
 case "${1:-status}" in
-  status)
+  status|claude|copilot|codealta|grok)
     health || fail "Expected $mode gateway on 127.0.0.1:5279. Check startup and secret sources."
     [[ "$waiting" == false ]] || fail "$blocked"
-    echo "SecretMask $mode healthy on 127.0.0.1:5279"
     if [[ "$empty" == true ]]; then echo "Warning: $warning" >&2; fi
+    if [[ "${1:-status}" != status ]]; then
+        [[ "$api_clients" == true ]] || fail 'Set apiClients to true and rebuild the container.'
+        # Scope the CA and credentials to this one client process.
+        source "$assets/client.sh"
+        launch_client "$@"
+        exit $?
+    fi
+    echo "SecretMask $mode healthy on 127.0.0.1:5279"
+    if [[ "$api_clients" == true ]]; then echo "API clients enabled at https://127.0.0.1:5279/api"; fi
     exit 0 ;;
   start) ;;
-  *) fail 'Usage: secretmask-gateway start|status' ;;
+  *) fail 'Usage: secretmask-gateway start|status|claude|copilot|codealta|grok [arguments...]' ;;
 esac
 mkdir -p "$base"
 [[ -O "$base" ]] || fail 'Gateway state must be owned by the current user.'
@@ -103,7 +118,7 @@ if flock -w 0.2 8; then
 fi
 exec 8>&-
 if ! health; then
-    for step in {1..60}; do
+    for _ in {1..60}; do
         sleep 0.2
         if health; then break; fi
     done

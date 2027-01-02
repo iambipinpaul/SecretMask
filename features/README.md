@@ -1,12 +1,12 @@
 # SecretMask for .NET in Dev Containers
 
-This Feature runs the SecretMask gateway for Codex inside a Linux Dev Container. The default **preview** runs locally with two fictional values. In **live** mode, the gateway masks values from the container user's .NET User Secrets and Aspire development stores before forwarding supported requests to OpenAI. Both gateway builds are self-contained. Neither requires a separate .NET installation. Install Codex and any SSH server separately.
+This Feature runs the SecretMask gateway inside a Linux Dev Container. Codex works by default. [GitHub Copilot CLI, CodeAlta, Grok Build and Claude Code](#use-other-clients) are opt-in. The default **preview** runs locally with two fictional values. In **live** mode, the gateway checks the container user's .NET User Secrets and Aspire development stores before forwarding supported requests. Both gateway builds are self-contained. Install the clients and any SSH server separately.
 
 Install the [public Feature](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask) from GitHub Container Registry without signing in. You can also [build the Feature locally](#build-and-release) or [try the C# proxy from source](../docs/gateway.md#offline-quickstart).
 
 ## Start with preview
 
-This complete `.devcontainer/devcontainer.json` shows all eight defaults. You can replace the Feature options with `{}` for the same offline preview.
+This complete `.devcontainer/devcontainer.json` shows all defaults. You can replace the Feature options with `{}` for the same offline preview.
 
 Use a non-root development user under `/home` on Ubuntu 24.04 or 26.04, or Debian 12 or 13, on Linux x64 or Arm64. Rebuild the container when changing versions or options.
 
@@ -18,6 +18,8 @@ Use a non-root development user under `/home` on Ubuntu 24.04 or 26.04, or Debia
     "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1": {
       "mode": "preview",
       "configureCodex": true,
+      "apiClients": false,
+      "maskAnthropic": false,
       "allowEmptySecrets": true,
       "allowRemovedSecretFiles": true,
       "nativeAot": false,
@@ -41,6 +43,26 @@ devcontainer exec --workspace-folder . secretmask-gateway status
 ```
 
 To test through Codex, sign in with ChatGPT and confirm the SecretMask provider is selected. A new Codex chat in preview should respond to `Test pear-demo-4827 and sample-local-only-7298` with a local masking decision. The match count can include repeated context. Preview reads only the bundled fixture and sends no model requests upstream. The old `secretmask-preview` command is available only in preview mode.
+
+## Use other clients
+
+If you use an IDE, run these commands in the container's terminal. Opening a remote project alone does not route an IDE's chat through the gateway. For CodeAlta's built-in chat, see [CodeAlta Desktop over SSH](../docs/clients.md#codealta-desktop-over-ssh).
+
+Set `"apiClients": true` in the Feature options and rebuild. The [client setup example](../docs/clients.md#dev-container) uses `"mode": "preview"` for a test without a paid account. If you only use these clients, set `"configureCodex": false` to leave your Codex profile alone.
+
+Install the client you want inside the container. From a trusted project directory, run its command.
+
+```sh
+secretmask-gateway status
+secretmask-gateway grok -p "Test pear-demo-4827 and sample-local-only-7298"
+secretmask-gateway copilot --sync-session=off -s -p "Test pear-demo-4827 and sample-local-only-7298"
+secretmask-gateway codealta "Test pear-demo-4827 and sample-local-only-7298"
+secretmask-gateway claude -p "Test pear-demo-4827 and sample-local-only-7298"
+```
+
+Expect a local preview decision with two matches in a clean folder. Grok, Copilot and CodeAlta should say `mask`. Claude Code should say `block`. To test experimental Anthropic masking, also set `"maskAnthropic": true` and rebuild. It can break conversation signatures.
+
+For live use, review [credentials, billing and tool permissions](../docs/clients.md#live-use) first. A normal `grok`, `copilot`, `altacli` or `claude` invocation does not inherit these launcher settings. Keep port 5279 private.
 
 ## Automatic startup and recovery
 
@@ -76,7 +98,7 @@ For example, after you delete a file containing a password, the gateway keeps ma
 
 **If you depend on mounted secrets**, consider setting both options to `false` next to `"mode": "live"`. A disconnected mount can look like a deletion. The gateway cannot mask values it has never loaded. Startup and `secretmask-gateway status` warn when a successful scan finds no current values.
 
-1. When you have development secrets, make them available **inside the container**, under the same user as Codex. SecretMask discovers all projects under `~/.microsoft/usersecrets/<id>/secrets.json` and `~/.aspire/secrets/<id>/Development.json`. Host stores are separate. Use your usual provisioning process or mount only the required stores read-only at runtime. Avoid committing secrets or baking them into the image.
+1. When you have development secrets, make them available **inside the container**, under the same user as the client. SecretMask discovers all projects under `~/.microsoft/usersecrets/<id>/secrets.json` and `~/.aspire/secrets/<id>/Development.json`. Host stores are separate. Use your usual provisioning process or mount only the required stores read-only at runtime. Avoid committing secrets or baking them into the image.
 2. Reconnect over SSH or open a fresh container terminal. Run the checks below. Expect `SecretMask live healthy` and a ChatGPT login. If needed, use `codex login --device-auth` where enabled. Keep the host's Codex credentials off the container.
 3. Start a **new remote Codex chat**. A normal model reply should replace the offline decision message. To check masking, use only a unique fictional value registered in a development store. A normal reply by itself cannot prove the gateway handled it.
 

@@ -158,6 +158,16 @@ try
     Check(first.Content.Headers.ContentType?.MediaType == "text/event-stream" &&
         await first.Content.ReadAsStringAsync() == RecordingHandler.Sse, "SSE response passes through without unmasking");
 
+    const string grok = "/grok/v1/responses";
+    static void UseGrokKey(HttpRequestMessage request) => request.Headers.Authorization = new("Bearer", "xai-demo");
+    await Deny(grok, sample, 401, "Grok requires its own key");
+    await Deny(responses, sample, 401, "Grok credentials cannot reach OpenAI", UseGrokKey);
+    await Deny("/api" + grok, sample, 404, "standalone listener does not serve shared Grok URLs", UseGrokKey);
+    using var grokReply = await Call(grok, """{"input":"plain-pear"}""", UseGrokKey);
+    Check(grokReply.IsSuccessStatusCode && transport.Target == "https://api.grok.com/v1/responses" &&
+        transport.Auth == "Bearer xai-demo" && transport.Body == """{"input":"[SECRET]"}""",
+        "standalone Grok request sends masked text to the fixed origin");
+
     foreach (bool failAfterFirst in new[] { false, true })
     {
         int before = transport.Calls;
@@ -284,6 +294,7 @@ try
     await SmartMatchingChecks.Routes(home, Check);
     CodexReplayChecks.Run(Check);
     await ChatGptChecks.Run(home, Check);
+    await ApiClientChecks.Run(home, Check);
     await AgentHandoffChecks.Run(home, Check);
     await CacheRoutingChecks.Run(home, Check);
     if (OperatingSystem.IsMacOS())

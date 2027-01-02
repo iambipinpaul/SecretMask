@@ -4,7 +4,8 @@ namespace SecretMask;
 
 internal sealed record Settings(string[] Files, bool Discover, int Port, bool Preview, bool Block, bool MaskAnthropic,
     string? ChatGptState = null, bool WaitForSecrets = false, IReadOnlySet<string>? SmartKeys = null,
-    bool AllowEmptySecrets = false, bool AllowRemovedSecretFiles = false, string? AgentNamespace = null)
+    bool AllowEmptySecrets = false, bool AllowRemovedSecretFiles = false, string? AgentNamespace = null,
+    bool ApiClients = false)
 {
     public bool ChatGpt => ChatGptState != null;
 
@@ -16,7 +17,7 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
         string? agentNamespace = null;
         int port = 0;
         bool chatGpt = false, waitForSecrets = false, allowEmptySecrets = false, allowRemovedSecretFiles = false;
-        bool discover = false, preview = false, block = false, maskAnthropic = false;
+        bool discover = false, preview = false, block = false, maskAnthropic = false, apiClients = false;
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -30,6 +31,7 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
                 case "--allow-empty-secrets": allowEmptySecrets = true; break;
                 case "--allow-removed-secret-files": allowRemovedSecretFiles = true; break;
                 case "--chatgpt": chatGpt = true; break;
+                case "--api-clients": apiClients = true; break;
                 case "--agent-namespace" when agentNamespace == null && i + 1 < args.Length:
                     agentNamespace = args[++i];
                     break;
@@ -46,9 +48,11 @@ internal sealed record Settings(string[] Files, bool Discover, int Port, bool Pr
         if (agentNamespace != null && (!chatGpt || !ReplayControls.ValidAlias(agentNamespace)))
             throw new ArgumentException();
         if ((!discover && files.Count == 0) || (block && maskAnthropic) ||
-            chatGpt != (state != null) || (chatGpt && maskAnthropic)) throw new ArgumentException();
+            chatGpt != (state != null) || (apiClients && !chatGpt) || (chatGpt && maskAnthropic && !apiClients))
+            throw new ArgumentException();
         return new(files.ToArray(), discover, port == 0 ? (chatGpt ? 5279 : 5278) : port,
-            preview, block, maskAnthropic, state, waitForSecrets, smartKeys, allowEmptySecrets, allowRemovedSecretFiles, agentNamespace);
+            preview, block, maskAnthropic, state, waitForSecrets, smartKeys, allowEmptySecrets, allowRemovedSecretFiles,
+            agentNamespace, apiClients);
     }
 }
 
@@ -59,8 +63,10 @@ internal static class Program
         secretmask (--file PATH ... | --discover) [--preview] [--port 5278] [--block | --mask-anthropic] [--smart-keys PATHS]
         secretmask init --state-dir DIR
         secretmask codex-config --state-dir DIR [--port 5279]
-        secretmask --chatgpt --state-dir DIR (--file PATH ... | --discover) [--preview] [--port 5279] [--block] [--smart-keys PATHS] [--agent-namespace NAME]
+        secretmask --chatgpt --state-dir DIR (--file PATH ... | --discover) [--preview] [--port 5279] [--block] [--smart-keys PATHS] [--agent-namespace NAME] [--api-clients [--mask-anthropic]]
         --chatgpt          HTTPS gateway for ChatGPT-authenticated Codex. Requires initialized state.
+        --api-clients      Also serve API-key clients on the authenticated HTTPS gateway under /api.
+                           Use Grok Build, Claude Code, GitHub Copilot CLI or CodeAlta with a provider API key.
         --agent-namespace NAME  Additional trusted Codex V2 namespace for replayed wait_agent timeouts only.
         --file PATH        Read one trusted JSON file. Repeat for more files. Rejects appsettings*.json.
         --discover         Read this user's .NET User Secrets and Aspire development secrets across projects.
@@ -71,7 +77,7 @@ internal static class Program
         --allow-removed-secret-files Keep forwarding after discovered files disappear. Loaded values stay masked
                            until shutdown. Use --allow-empty-secrets too if no active values will remain.
         --preview          Return only a local decision and match count. Never call a provider.
-        --block            Reject a request on any match. Default OpenAI action is masking.
+        --block            Reject a request on any match. OpenAI and Grok mask by default.
         --mask-anthropic   Opt into experimental Anthropic masking. Default is blocking on a match.
         """;
 
@@ -134,7 +140,8 @@ internal static class Program
         // Do not load settings, Kestrel endpoints or logging providers from the working directory.
         var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions
         {
-            Args = [], ContentRootPath = AppContext.BaseDirectory
+            Args = [],
+            ContentRootPath = AppContext.BaseDirectory
         });
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrelCore().UseSockets().UseKestrelHttpsConfiguration().ConfigureKestrel(server =>

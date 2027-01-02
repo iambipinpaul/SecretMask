@@ -1,0 +1,11 @@
+# Grok Build unified CLI. Use this in a fresh GROK_HOME for standalone preview.
+[models]
+default = "secretmask"
+session_summary = "secretmask"
+allowed_models = ["secretmask"]
+
+[model.secretmask]
+model = "grok-4.7"
+base_url = "http://127.0.0.1:5278/grok/v1"
+env_key = "XAI_API_KEY"
+api_backend = "responses"
