@@ -111,6 +111,7 @@ internal sealed class GatewayState : IDisposable
         return $$"""
             # Review before merging. Use the public ca.crt in CODEX_CA_CERTIFICATE.
             model_provider = "secretmask-chatgpt"
+            forced_login_method = "chatgpt"
 
             [model_providers.secretmask-chatgpt]
             name = "SecretMask ChatGPT"

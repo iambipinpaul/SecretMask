@@ -8,7 +8,6 @@ namespace SecretMask;
     PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(string))]
-[JsonSerializable(typeof(System.Text.Json.Nodes.JsonObject))]
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(GatewayHealth))]
 [JsonSerializable(typeof(PreviewDecision))]
@@ -24,8 +23,7 @@ internal sealed record GatewayError(string Type, string Message);
 
 internal sealed record PreviewPart(string Type, string Text, string[] Annotations);
 internal sealed record PreviewItem(string Id, string Type, string Role, string Status, PreviewPart[] Content);
-internal sealed record PreviewUsage(int InputTokens, int OutputTokens, int TotalTokens);
-internal sealed record PreviewResponse(string Id, string Object, string Status, PreviewItem[] Output, PreviewUsage? Usage = null);
+internal sealed record PreviewResponse(string Id, string Object, string Status, PreviewItem[] Output);
 internal sealed record PreviewEvent(string Type, int SequenceNumber, PreviewResponse? Response = null,
     int? OutputIndex = null, PreviewItem? Item = null, string? ItemId = null, int? ContentIndex = null,
     PreviewPart? Part = null, string? Delta = null, string? Text = null);

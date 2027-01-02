@@ -27,7 +27,7 @@ internal static class StoreDiscoveryChecks
         static string Replay(SecretIndex index) => Encoding.UTF8.GetString(index.Refresh()
             .Filter("""{"input":"fixture-old fixture-new"}"""u8.ToArray()).Body);
         const string both = """{"input":"[SECRET] [SECRET]"}""";
-        var settings = Settings.Parse(["--discover"]);
+        var settings = Settings.Parse(["--chatgpt", "--state-dir", home, "--discover"]);
         var original = Store();
         var copy = Store();
         var other = Store("permanent");

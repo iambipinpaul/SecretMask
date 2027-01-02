@@ -25,10 +25,11 @@ check((state / "ca.crt").read_bytes() == before, "repeated startup kept the cert
 config = Path(os.getenv("CODEX_HOME", str(Path.home() / ".codex"))) / "config.toml"
 settings = tomllib.loads(config.read_text())
 provider = settings["model_providers"]["secretmask-chatgpt"]
-check(settings["model_provider"] == "secretmask-chatgpt" and
+check(settings["forced_login_method"] == "chatgpt" and settings["model_provider"] == "secretmask-chatgpt" and
       provider["base_url"] == "https://127.0.0.1:5279/v1" and
-      provider["requires_openai_auth"] and not provider["supports_websockets"],
-      "container profile points to the HTTPS gateway")
+      provider["requires_openai_auth"] and not provider["supports_websockets"] and
+      not {"env_key", "experimental_bearer_token", "auth"}.intersection(provider),
+      "container profile requires ChatGPT sign-in through the HTTPS gateway")
 export = provider["gateway_oauth"]["credential_export"]
 command = ["/usr/local/bin/secretmask", "gateway-key", "--state-dir", str(state)]
 check([export["command"], *export["args"]] == command, "credential helper uses the self-contained executable")
@@ -118,3 +119,10 @@ with tempfile.TemporaryDirectory() as tmp:
     result = subprocess.run(preview + ["start"], env={**os.environ, "CODEX_HOME": tmp}, capture_output=True)
     check(result.returncode != 0 and b"configuration differs" in result.stderr and existing.read_text() == original,
           "conflicting configuration refused and left intact")
+    for replacement in ["", 'forced_login_method = "api"']:
+        original = config.read_text().replace('forced_login_method = "chatgpt"', replacement)
+        existing.write_text(original)
+        for operation in ["start", "status"]:
+            result = subprocess.run(preview + [operation], env={**os.environ, "CODEX_HOME": tmp}, capture_output=True)
+            check(result.returncode != 0 and b"forced_login_method" in result.stderr and existing.read_text() == original,
+                  f"{operation} refuses a missing or conflicting login policy without changing the profile")

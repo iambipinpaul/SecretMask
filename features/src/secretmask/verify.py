@@ -6,7 +6,8 @@ import tomllib
 def matches():
     actual, expected = (tomllib.loads(Path(x).read_text()) for x in sys.argv[1:])
     key = "secretmask-chatgpt"
-    return (actual.get("model_provider") == expected["model_provider"] == key and
+    return (actual.get("forced_login_method") == expected["forced_login_method"] == "chatgpt" and
+            actual.get("model_provider") == expected["model_provider"] == key and
             actual.get("model_providers", {}).get(key) == expected["model_providers"][key])
 
 try:
@@ -14,4 +15,5 @@ try:
 except (AttributeError, KeyError, OSError, ValueError, TypeError):
     ok = False
 if not ok:
-    sys.exit("Saved Codex configuration differs. No changes made. Review ~/.local/share/secretmask-preview/provider.toml.")
+    sys.exit('Saved Codex configuration differs. No changes made. Check forced_login_method = "chatgpt" '
+             'and the provider in ~/.local/share/secretmask-preview/provider.toml.')

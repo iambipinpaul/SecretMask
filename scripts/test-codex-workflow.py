@@ -96,6 +96,10 @@ def check(binary, root):
     state = root / "test-state"
     subprocess.run([binary, "init", "--state-dir", state], cwd=root, env=env,
                    stdout=subprocess.DEVNULL, check=True, timeout=20)
+    for args in (["--discover"], ["--chatgpt", "--state-dir", state, "--discover", "--api-clients"],
+                 ["--chatgpt", "--state-dir", state, "--discover", "--mask-anthropic"]):
+        result = subprocess.run([binary, *args], cwd=root, env=env, capture_output=True, timeout=10)
+        assert result.returncode == 2 and b"--chatgpt" in result.stderr
     key = (state / "gateway.key").read_text().strip()
     tls = ssl.create_default_context(cafile=str(state / "ca.crt"))
     with socket.socket() as probe:
@@ -130,6 +134,10 @@ def check(binary, root):
                     time.sleep(0.05)
             else:
                 raise RuntimeError("Preview did not start")
+
+            for route in ("/api/v1/responses", "/api/grok/v1/responses", "/v1/messages", "/v1/chat/completions"):
+                assert post("hi", route)[0] == 404
+            print("PASS  no standalone API mode, provider options or API-key routes")
 
             state_item = {"type": "reasoning", "id": "rs_180" + "e" * 47,
                           "summary": [], "encrypted_content": "A1-b_c90Z180auto" * 12}

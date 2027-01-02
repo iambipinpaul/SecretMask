@@ -5,6 +5,7 @@ bash runtime.sh "${1:-managed}"
 umask 077
 bash ssh-env.sh
 grep -q '^model_provider = "secretmask-chatgpt"$' "${CODEX_HOME:-$HOME/.codex}/config.toml"
+grep -qx 'forced_login_method = "chatgpt"' "${CODEX_HOME:-$HOME/.codex}/config.toml"
 blocked() {
     local message
     if message=$(secretmask-gateway status 2>&1); then exit 1; fi

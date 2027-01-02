@@ -55,7 +55,7 @@ internal static class CacheRoutingChecks
         var file = Path.Combine(home, "routing.json");
         void Store(params string[] values) => File.WriteAllText(file, JsonSerializer.Serialize(new { values }));
         Store(Pin, Password);
-        var settings = new Settings([file], false, 0, false, false, false, dir);
+        var settings = new Settings([file], false, 0, false, false, dir);
         var sink = new Sink();
         using var client = new HttpClient(sink);
         var proxy = new Proxy(settings, client, identity);

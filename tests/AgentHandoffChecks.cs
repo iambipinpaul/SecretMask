@@ -49,7 +49,7 @@ internal static class AgentHandoffChecks
         File.WriteAllText(file, JsonSerializer.Serialize(new { Pin = 1438, Password }));
         var dir = Path.Combine(home, "chatgpt-state");
         using var identity = GatewayState.Load(dir);
-        var settings = new Settings([file], false, 0, false, false, false, dir);
+        var settings = new Settings([file], false, 0, false, false, dir);
         await CheckInterruptedHandoff(settings, identity, check);
         var transport = new Provider();
         using var client = new HttpClient(transport);
@@ -353,7 +353,7 @@ internal static class AgentHandoffChecks
                 cert != null && cert.RawDataMemory.Span.SequenceEqual(identity.Certificate.RawDataMemory.Span)
         }) { BaseAddress = new Uri(app.Urls.Single()), Timeout = TimeSpan.FromSeconds(10) };
         local.DefaultRequestHeaders.Add(GatewayState.Header, "Bearer " +
-            File.ReadAllText(Path.Combine(settings.ChatGptState!, "gateway.key")).Trim());
+            File.ReadAllText(Path.Combine(settings.ChatGptState, "gateway.key")).Trim());
         local.DefaultRequestHeaders.Add("Authorization", "Bearer fictional");
         local.DefaultRequestHeaders.Add("ChatGPT-Account-ID", Account);
         local.DefaultRequestHeaders.Add("Session-ID", Parent);

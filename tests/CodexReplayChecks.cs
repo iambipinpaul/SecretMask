@@ -36,7 +36,7 @@ internal static class CodexReplayChecks
             withFilter: new TextFilter(["auto", "auto-"]));
         Reject("the full reviewer name is itself protected", WithModel(reviewer), withFilter: new TextFilter([reviewer]));
         Reject("reviewer literal inside tool data", Request(new { type = "function_call_output", output = new { model = reviewer } }));
-        Reject("reviewer literal in API-key mode", WithModel(reviewer), codex: false);
+        Reject("reviewer literal in ordinary JSON", WithModel(reviewer), codex: false);
         var idOnly = Request(new { type = "reasoning", id, summary = Array.Empty<string>() });
         var options = JsonSerializer.SerializeToUtf8Bytes(new
         {
@@ -104,7 +104,7 @@ internal static class CodexReplayChecks
         Reject("inner padding is invalid", Request(Reasoning(id, envelope[..30] + "=" + envelope[31..])));
         Reject("reasoning envelope requires a correctly typed ID", Request(Reasoning("msg_abc", envelope)));
         Reject("reasoning envelope requires a summary array", Request(new { type = "reasoning", id, encrypted_content = envelope }));
-        Reject("replay-shaped data in API-key mode", Request(Reasoning(id, envelope)), codex: false);
+        Reject("replay-shaped data in ordinary JSON", Request(Reasoning(id, envelope)), codex: false);
         Reject("tool output cannot opt into replay handling", Request(new { type = "custom_tool_call_output", output = Reasoning(id, envelope) }));
         Reject("user metadata cannot opt into replay handling", Request(new { type = "message", metadata = Reasoning(id, envelope) }));
         Reject("a signature is never a replay envelope", Request(new { type = "reasoning", id, signature = envelope }));

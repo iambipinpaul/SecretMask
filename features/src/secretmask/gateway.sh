@@ -34,13 +34,6 @@ case "$mode" in
     ;;
   *) fail 'Unknown gateway mode. Rebuild the container.' ;;
 esac
-api_clients=$(cat "$assets/api-clients")
-case "$api_clients:$(cat "$assets/mask-anthropic")" in
-    false:false) ;;
-    true:false) options+=(--api-clients) ;;
-    true:true) options+=(--api-clients --mask-anthropic) ;;
-    *) fail 'Unknown API client policy. Rebuild the container.' ;;
-esac
 if [[ -s "$assets/agent-namespace" ]]; then
     agent_namespace=$(cat "$assets/agent-namespace")
     if [[ -n "$agent_namespace" ]]; then options+=(--agent-namespace "$agent_namespace"); fi
@@ -72,23 +65,22 @@ health() {
     fi
     [[ "$response" == '{"service":"SecretMask","preview":'"$preview"'}200' ]]
 }
+verify_codex() {
+    [[ ! -L "$config" && ! -L "${config%/*}" ]] || fail 'Refusing symlinked Codex settings.'
+    python3 -I "$assets/verify.py" "$config" "$base/provider.toml"
+    [[ "${CODEX_CA_CERTIFICATE:-}" == "$ca" ]] || fail 'Check the CODEX_CA_CERTIFICATE container environment variable.'
+}
 case "${1:-status}" in
-  status|claude|copilot|codealta|grok)
+  status)
     health || fail "Expected $mode gateway on 127.0.0.1:5279. Check startup and secret sources."
+    if [[ "$configure" == true ]]; then verify_codex; fi
     [[ "$waiting" == false ]] || fail "$blocked"
-    if [[ "$empty" == true ]]; then echo "Warning: $warning" >&2; fi
-    if [[ "${1:-status}" != status ]]; then
-        [[ "$api_clients" == true ]] || fail 'Set apiClients to true and rebuild the container.'
-        # Scope the CA and credentials to this one client process.
-        source "$assets/client.sh"
-        launch_client "$@"
-        exit $?
-    fi
     echo "SecretMask $mode healthy on 127.0.0.1:5279"
-    if [[ "$api_clients" == true ]]; then echo "API clients enabled at https://127.0.0.1:5279/api"; fi
+    if [[ "$empty" == true ]]; then echo "Warning: $warning" >&2; fi
     exit 0 ;;
   start) ;;
-  *) fail 'Usage: secretmask-gateway start|status|claude|copilot|codealta|grok [arguments...]' ;;
+  claude|copilot|codealta|grok) fail 'Only Codex with ChatGPT sign-in is supported. No client was started.' ;;
+  *) fail 'Usage: secretmask-gateway start|status' ;;
 esac
 mkdir -p "$base"
 [[ -O "$base" ]] || fail 'Gateway state must be owned by the current user.'
@@ -107,8 +99,7 @@ if [[ "$configure" == true ]]; then
         mkdir -p "${config%/*}"
         (set -o noclobber; cat "$base/provider.toml" > "$config")
     fi
-    python3 -I "$assets/verify.py" "$config" "$base/provider.toml"
-    [[ "${CODEX_CA_CERTIFICATE:-}" == "$ca" ]] || fail 'Check the CODEX_CA_CERTIFICATE container environment variable.'
+    verify_codex
 fi
 # Hand the lifetime lock to the detached supervisor, never the startup lock.
 exec 8>>"$base/supervisor.lock"

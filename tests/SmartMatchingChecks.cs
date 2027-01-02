@@ -1,4 +1,3 @@
-using System.Net.Http.Json;
 using System.Text.Json;
 using SecretMask;
 
@@ -10,17 +9,17 @@ internal static class SmartMatchingChecks
         string other = Path.Combine(home, "strict.json");
         const string mode = """{"Display":{"Mode":"auto"}}""";
         File.WriteAllText(file, mode);
-        Settings SettingsFor(string keys) => Settings.Parse(["--file", file, "--smart-keys", keys]);
+        Settings SettingsFor(string keys) => Settings.Parse(["--chatgpt", "--state-dir", home, "--file", file, "--smart-keys", keys]);
         var settings = SettingsFor("Display:Mode,UI:Theme");
-        static string Prompt(TextFilter filter, string input, bool codex = true)
+        static string Prompt(TextFilter filter, string input)
         {
-            var result = filter.Filter(JsonSerializer.SerializeToUtf8Bytes(new { input }), codex);
+            var result = filter.Filter(JsonSerializer.SerializeToUtf8Bytes(new { input }), codex: true);
             using var request = JsonDocument.Parse(result.Body);
             return request.RootElement.GetProperty("input").GetString()!;
         }
         void Invalid(string label, params string[] args)
         {
-            try { Settings.Parse(["--file", file, .. args]); }
+            try { Settings.Parse(["--chatgpt", "--state-dir", home, "--file", file, .. args]); }
             catch (ArgumentException) { check(true, label); return; }
             check(false, label);
         }
@@ -35,7 +34,7 @@ internal static class SmartMatchingChecks
         Invalid("no embedded whitespace in keys", "--smart-keys", "Mode\nTheme");
         Invalid("bounded key list", "--smart-keys", new string('a', 2049));
 
-        var strict = new SecretIndex(Settings.Parse(["--file", file])).Refresh();
+        var strict = new SecretIndex(Settings.Parse(["--chatgpt", "--state-dir", home, "--file", file])).Refresh();
         check(Prompt(strict, "automatic automation") == "[SECRET]matic [SECRET]mation",
             "strict matching remains the default");
         check(Prompt(new SecretIndex(settings with { Block = true }).Refresh(), "automatic") == "[SECRET]matic",
@@ -58,17 +57,16 @@ internal static class SmartMatchingChecks
         check(Prompt(filter, "xautoY 42 auto-é") == "xautoY 42 [SECRET]-é",
             "only adjacent ASCII letters qualify for a word exception");
         check(filter.Contains("automatic"), "non-prose checks stay strict");
-        check(Prompt(filter, "automatic auto", codex: false) == "automatic [SECRET]", "API-key Responses prose");
         var raw = """{"input":"automatic automation"}"""u8.ToArray();
         check(filter.Filter(raw, true).Body.SequenceEqual(raw), "no-op filtering keeps original bytes");
         check(filter.Filter(raw, true, allowSmart: false).Matches == 2, "a strict route overrides smart rules");
 
-        var chat = """{"messages":[{"role":"user","content":"automatic auto"},{"role":"assistant","content":[{"type":"text","text":"automation"}]},{"role":"tool","content":[{"type":"text","text":"automatic"}]}]}"""u8.ToArray();
-        using var messages = JsonDocument.Parse(filter.Filter(chat).Body);
-        var list = messages.RootElement.GetProperty("messages");
+        var chat = """{"input":[{"role":"user","content":"automatic auto"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"automation"}]},{"type":"function_call_output","output":"automatic"}]}"""u8.ToArray();
+        using var messages = JsonDocument.Parse(filter.Filter(chat, codex: true).Body);
+        var list = messages.RootElement.GetProperty("input");
         check(list[0].GetProperty("content").ValueEquals("automatic [SECRET]") &&
             list[1].GetProperty("content")[0].GetProperty("text").ValueEquals("automation") &&
-            list[2].GetProperty("content")[0].GetProperty("text").ValueEquals("[SECRET]matic"),
+            list[2].GetProperty("output").ValueEquals("[SECRET]matic"),
             "chat text supports smart matching while nested tool messages stay strict");
 
         foreach (string credential in new[] { "Password", "Api_Key", "AccessToken", "Client-Secret", "Nested:Pin", "ConnectionStrings:Db", "Authorization" })
@@ -129,40 +127,5 @@ internal static class SmartMatchingChecks
                 throw new Exception("Unexpected concurrent masking result.");
         });
         check(true, "512 parallel requests preserve independent smart and strict decisions");
-    }
-
-    public static async Task Routes(string home, Action<bool, string> check)
-    {
-        var file = Path.Combine(home, "smart-routes.json");
-        File.WriteAllText(file, """{"Display:Mode":"auto","Password":"fake-credentials"}""");
-        var settings = Settings.Parse(["--file", file, "--smart-keys", "Display:Mode"]) with { Port = 0 };
-        var mock = new RecordingHandler();
-        using var upstream = new HttpClient(mock);
-        foreach (var (route, config, blocked) in new[]
-        {
-            ("/v1/chat/completions", settings, false),
-            ("/v1/chat/completions", settings with { Block = true }, true),
-            ("/v1/messages", settings, true),
-            ("/v1/messages/count_tokens", settings, true),
-            ("/v1/messages", settings with { MaskAnthropic = true }, false)
-        })
-        {
-            await using var app = SecretMask.Program.Build(config, upstream);
-            await app.StartAsync();
-            using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new(app.Urls.Single()) };
-            if (route.StartsWith("/v1/messages", StringComparison.Ordinal))
-                client.DefaultRequestHeaders.Add("x-api-key", "dummy-api-token");
-            else client.DefaultRequestHeaders.Add("Authorization", "Bearer dummy-api-token");
-            int before = mock.Calls;
-            var text = blocked ? "automatic" : "automatic auto fake-credentials";
-            using var response = await client.PostAsJsonAsync(route, new { messages = new[] { new { role = "user", content = text } } });
-            if (blocked)
-                check((int)response.StatusCode == 403 && mock.Calls == before, "smart keys cannot relax blocking on " + route);
-            else
-                check(response.IsSuccessStatusCode && mock.Calls == before + 1 &&
-                    mock.Body == """{"messages":[{"role":"user","content":"automatic [SECRET] [SECRET]"}]}""",
-                    "masked message reaches the mock on " + route);
-            await app.StopAsync();
-        }
     }
 }
