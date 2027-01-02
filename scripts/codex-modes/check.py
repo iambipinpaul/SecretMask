@@ -186,6 +186,21 @@ def attempt_counts():
     return [int(count) for count in counts if count != "catalog 1"], counts.count("catalog 1")
 
 
+def check_login_policy(env, major, address):
+    # Ask the real CLI to enforce the generated profile in a separate, empty
+    # home with networking disabled. No stored credentials or sign-in required.
+    profile = Path("login-check").resolve()
+    profile.mkdir()
+    config = subprocess.check_output(["dotnet", f"bin/Debug/net{major}.0/Modes.dll", "codex-config",
+                                      "--state-dir", "identity", "--port", address.rsplit(":", 1)[1]], env=env)
+    (profile / "config.toml").write_bytes(config)
+    result = subprocess.run(["codex", "login", "--with-api-key"], cwd=profile,
+                            env={**env, "CODEX_HOME": str(profile), "HOME": str(profile)},
+                            input="sk-fictional-offline\n", capture_output=True, text=True, timeout=15)
+    assert result.returncode != 0 and "API key login is disabled" in result.stderr
+    print("PASS generated Codex profile rejects API key login")
+
+
 def check_restart(env, major):
     # Reuse the first process's TLS identity, session and exact provider-issued
     # message. Never send a second spawn event to prime the restarted gateway.
@@ -294,6 +309,9 @@ def main():
             return
         write_fixture()
         with offline_gateway(env, major) as address:
+            check_login_policy(env, major, address)
+            # The remaining protocol tests use a private mock transport.
+            # The synthetic marker below is never part of a product profile.
             Path("work").mkdir()
             Path("config.toml").write_text(f"""model_provider="offline"
 [model_providers.offline]

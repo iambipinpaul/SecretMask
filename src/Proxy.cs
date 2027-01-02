@@ -10,12 +10,11 @@ internal sealed class Proxy
     readonly Settings settings;
     readonly HttpClient upstream;
     readonly SecretIndex index;
-    readonly GatewayState? gateway;
+    readonly GatewayState gateway;
     readonly AgentHandoffs handoffs;
 
-    public Proxy(Settings settings, HttpClient upstream, GatewayState? gateway)
+    public Proxy(Settings settings, HttpClient upstream, GatewayState gateway)
     {
-        if (settings.ChatGpt != (gateway != null)) throw new ArgumentException();
         this.settings = settings;
         this.upstream = upstream;
         this.gateway = gateway;
@@ -46,22 +45,22 @@ internal sealed class Proxy
         if (req.Host.Host is not ("127.0.0.1" or "localhost") ||
             req.Headers.ContainsKey("Origin") || req.Headers.ContainsKey("Sec-Fetch-Site"))
         {
-            await Reject(ctx, 403, "Use a local API client.");
+            await Reject(ctx, 403, "Use a local Codex client.");
             return;
         }
 
-        if (gateway != null && req.Method == "GET" && req.Path.Value == "/health" && !req.QueryString.HasValue)
+        if (req.Method == "GET" && req.Path.Value == "/health" && !req.QueryString.HasValue)
         {
             await Health(ctx);
             return;
         }
-        if (gateway != null && (!req.IsHttps || !gateway.Accepts(req.Headers)))
+        if (!req.IsHttps || !gateway.Accepts(req.Headers))
         {
             await Reject(ctx, 401, "SecretMask local authentication required.");
             return;
         }
 
-        var route = ProviderRoute.Match(req, settings);
+        var route = ProviderRoute.Match(req);
         if (route == null)
         {
             await Reject(ctx, 404, "Unsupported route.");
@@ -76,9 +75,9 @@ internal sealed class Proxy
         }
 
         using var message = route.CreateMessage();
-        if (!settings.Preview && !route.Authenticate(req.Headers, message))
+        if (!ProviderRoute.Authenticate(req.Headers, message, settings.Preview))
         {
-            await Reject(ctx, 401, route.IsChatGpt ? "Use your ChatGPT sign-in." : "Supply the provider API key through the client.");
+            await Reject(ctx, 401, "Sign in to Codex with ChatGPT.");
             return;
         }
 
@@ -95,8 +94,7 @@ internal sealed class Proxy
         // Read the latest snapshot after the upload, including any in-flight rotations.
         var filter = index.TryRefresh(out _);
         if (filter is null) { await Unavailable(ctx); return; }
-        bool strictBlock = settings.Block || (route.IsAnthropic && !settings.MaskAnthropic);
-        var liveIdentity = settings.Preview || strictBlock || !route.IsChatGpt ? null : gateway;
+        var liveIdentity = settings.Preview || settings.Block ? null : gateway;
         HandoffStream? observer = null;
         try
         {
@@ -105,13 +103,13 @@ internal sealed class Proxy
             {
                 // Receipts bind local IDs. Replacements apply only to the outgoing request.
                 var handoff = liveIdentity != null ? AgentHandoffs.Route.Read(req.Headers) : null;
-                var result = filter.Filter(input.ToArray(), codex: route.IsChatGpt, allowSmart: !strictBlock,
+                var result = filter.Filter(input.ToArray(), codex: true, allowSmart: !settings.Block,
                     verify: handoff != null ? (item, historical) => handoffs.Verify(handoff, filter, item, historical) : null,
                     cacheKey: cacheKey);
-                bool block = result.Matches > 0 && strictBlock;
+                bool block = result.Matches > 0 && settings.Block;
                 if (settings.Preview)
                 {
-                    await Preview(ctx, result, block, route);
+                    await Preview(ctx, result, block, route.IsResponses);
                     return;
                 }
                 if (block)
@@ -137,7 +135,7 @@ internal sealed class Proxy
         }
 
         // Once dispatch begins, even a failure before the first response byte may follow a send.
-        await Relay(ctx, route, message, observer);
+        await Relay(ctx, message, observer);
     }
 
     async Task Health(HttpContext ctx)
@@ -154,14 +152,12 @@ internal sealed class Proxy
             GatewayJson.Default.GatewayHealth, cancellationToken: ctx.RequestAborted);
     }
 
-    static async Task Preview(HttpContext ctx, Filtered result, bool block, ProviderRoute route)
+    static async Task Preview(HttpContext ctx, Filtered result, bool block, bool responses)
     {
         string decision = block ? "block" : result.Matches > 0 ? "mask" : "allow";
         Console.WriteLine($"Preview | {decision} | matches {result.Matches} | no upstream call");
-        if (route.IsResponses && result.Stream)
+        if (responses && result.Stream)
             await PreviewStream.Send(ctx, decision, result.Matches);
-        else if (route.IsAnthropic || route.IsChatCompletions)
-            await PreviewStream.SendChat(ctx, route, result.Stream, decision, result.Matches);
         else
             await ctx.Response.WriteAsJsonAsync(new PreviewDecision(true, false, result.Matches, decision),
                 GatewayJson.Default.PreviewDecision, cancellationToken: ctx.RequestAborted);
@@ -170,7 +166,7 @@ internal sealed class Proxy
     static Task Unavailable(HttpContext ctx) =>
         Reject(ctx, 503, "Secret sources unavailable. Check files or restart after intentional removal.");
 
-    async Task Relay(HttpContext ctx, ProviderRoute route, HttpRequestMessage message, HandoffStream? observer)
+    async Task Relay(HttpContext ctx, HttpRequestMessage message, HandoffStream? observer)
     {
         var cancel = ctx.RequestAborted;
         using var response = await upstream.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancel);
@@ -181,8 +177,15 @@ internal sealed class Proxy
         }
         ctx.Response.StatusCode = (int)response.StatusCode;
         foreach (var header in response.Headers)
-            if (route.AllowsResponseHeader(header.Key))
+        {
+            string name = header.Key.ToLowerInvariant();
+            if (name is "request-id" or "x-request-id" or "retry-after" or "etag" or "x-codex-turn-state"
+                or "x-models-etag" or "openai-model" or "x-codex-active-limit"
+                || name.StartsWith("x-ratelimit-", StringComparison.Ordinal) ||
+                name.StartsWith("x-codex-primary-", StringComparison.Ordinal) ||
+                name.StartsWith("x-codex-secondary-", StringComparison.Ordinal))
                 ctx.Response.Headers[header.Key] = header.Value.ToArray();
+        }
         if (response.StatusCode is HttpStatusCode.NotModified or HttpStatusCode.NoContent) return;
         ctx.Response.ContentType = response.Content.Headers.ContentType?.ToString() ?? "application/octet-stream";
         // Stream SSE chunks as they arrive. Never put secrets back in tool calls.
@@ -214,7 +217,7 @@ internal sealed class Proxy
             Rejection.Identifier => "A Codex ID has an unexpected format or a short match in an unrecognized field.",
             Rejection.ProtectedIdentifier => "A Codex ID contains a protected value of five or more characters.",
             Rejection.DamagedId => "A Codex ID already contains a mask. Retry in a new chat.",
-            Rejection.AmbiguousItem => "Malformed input or duplicate JSON fields.",
+            Rejection.AmbiguousItem => "Malformed Codex input or duplicate JSON fields.",
             Rejection.ReplayState => "Encrypted reasoning or compaction state cannot be safely replayed.",
             Rejection.Review => "Cannot preserve the planned action and decision schema for automatic review. Check the action manually.",
             _ => "Request cannot be safely masked."

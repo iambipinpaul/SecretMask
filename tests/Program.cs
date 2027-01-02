@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
-using System.Net.Http.Json;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Diagnostics;
 using System.Xml.Linq;
@@ -56,18 +57,25 @@ try
     Check(found.Contains("plain-pear") && found.Contains("redis-fake") && found.Contains("fake!pass"), "Aspire nested values and credential components");
     Check(!found.Contains("public-ordinary") && !found.Contains("outside-test"), "exclude appsettings and other environments");
     ExpectFailure(() => SecretSources.Load([ordinary], false), "refuse appsettings flag");
-    ExpectFailure(() => Settings.Parse([]), "require explicit sources or discovery");
+    ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home]), "require explicit sources or discovery");
+    ExpectFailure(() => Settings.Parse(["--chatgpt", "--discover"]), "require a private gateway state directory");
+    ExpectFailure(() => Settings.Parse(["--state-dir", home, "--discover"]), "require explicit ChatGPT mode");
+    ExpectFailure(() => Settings.Parse(["--discover"]), "no standalone HTTP listener");
+    ExpectFailure(() => Settings.Parse(["--file", dotnet, "--preview"]), "no unauthenticated preview listener");
+    foreach (var option in new[] { "--api-clients", "--mask-anthropic" })
+        ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", option]),
+            "removed option is refused: " + option);
     ExpectFailure(() => Settings.Parse(["--discover", "--wait-for-secrets"]), "wait requires the ChatGPT gateway");
     ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--wait-for-secrets", "--preview"]),
         "preview cannot opt into live startup");
     ExpectFailure(() => SecretSources.Load([], false), "refuse empty index");
-    ExpectFailure(() => Settings.Parse(["--discover", "--allow-empty-secrets"]), "API-key mode requires secrets");
+    ExpectFailure(() => Settings.Parse(["--discover", "--allow-empty-secrets"]), "empty discovery requires ChatGPT mode");
     ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--preview", "--allow-empty-secrets"]),
         "preview rejects empty live forwarding");
     ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--file", dotnet, "--allow-empty-secrets"]),
         "empty discovery cannot waive an explicit file");
     ExpectFailure(() => Settings.Parse(["--discover", "--allow-removed-secret-files"]),
-        "API-key mode rejects optional removal");
+        "optional removal requires ChatGPT mode");
     ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--preview", "--allow-removed-secret-files"]),
         "preview rejects optional removal");
     ExpectFailure(() => Settings.Parse(["--chatgpt", "--state-dir", home, "--discover", "--file", dotnet, "--allow-removed-secret-files"]),
@@ -91,7 +99,7 @@ try
     }
     ExpectFailure(() => filter.Filter("""{"mask-me":"value"}"""u8.ToArray()), "block sensitive property name");
     ExpectFailure(() => new TextFilter(["input"]).Filter("""{"input":"hi"}"""u8.ToArray()),
-        "Codex protocol exemptions do not apply in API-key mode");
+        "Codex protocol exemptions do not apply to ordinary data");
     ExpectFailure(() => filter.Filter("""{"count":745311}"""u8.ToArray()), "block numeric token that would need a type change");
 
     var schema = filter.Filter("""
@@ -119,22 +127,29 @@ try
 
     var transport = new RecordingHandler();
     using var upstream = new HttpClient(transport);
-    Settings settings = new([], true, 0, false, false, false);
+    var dir = Path.Combine(home, "transport-state");
+    Check(await SecretMask.Program.Main(["init", "--state-dir", dir]) == 0, "initialize test gateway");
+    var key = File.ReadAllText(Path.Combine(dir, "gateway.key")).Trim();
+    using var leaf = X509Certificate2.CreateFromPem(File.ReadAllText(Path.Combine(dir, "localhost.crt")));
+    var settings = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover"]) with { Port = 0 };
     await using var app = SecretMask.Program.Build(settings, upstream);
     await app.StartAsync();
-    using var local = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(app.Urls.Single()) };
+    using var local = new HttpClient(new HttpClientHandler
+    {
+        UseProxy = false, AllowAutoRedirect = false,
+        ServerCertificateCustomValidationCallback = (_, cert, _, errors) =>
+            (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) == SslPolicyErrors.None &&
+            cert != null && cert.RawData.AsSpan().SequenceEqual(leaf.RawData)
+    }) { BaseAddress = new Uri(app.Urls.Single()) };
+    const string target = "https://chatgpt.com/backend-api/codex/responses";
+    const string bearer = "Bearer synthetic-chatgpt";
+    local.DefaultRequestHeaders.Add(GatewayState.Header, "Bearer " + key);
+    local.DefaultRequestHeaders.Add("Authorization", bearer);
 
     async Task<HttpResponseMessage> Call(string path, string body, Action<HttpRequestMessage>? change = null)
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, path);
         req.Content = new StringContent(body, Encoding.UTF8, "application/json");
-        if (path.StartsWith("/v1/messages", StringComparison.Ordinal))
-        {
-            req.Headers.Add("x-api-key", "anthropic-dummy");
-            req.Headers.Add("anthropic-version", "2023-06-01");
-            req.Headers.Add("anthropic-beta", "dummy-feature");
-        }
-        else req.Headers.Add("Authorization", "Bearer openai-dummy");
         change?.Invoke(req);
         return await local.SendAsync(req);
     }
@@ -145,28 +160,17 @@ try
         var error = await response.Content.ReadAsStringAsync();
         Check((int)response.StatusCode == status && before == transport.Calls &&
             (status != 422 || error.Contains("Nothing forwarded.")) &&
-            !error.Contains("plain-pear") && !error.Contains("beta=true") && !error.Contains("openai-dummy"), name);
+            !error.Contains("plain-pear") && !error.Contains("beta=true") && !error.Contains(bearer) && !error.Contains(key), name);
     }
     const string responses = "/v1/responses";
-    const string messages = "/v1/messages?beta=true";
     const string sample = """{"input":[{"type":"function_call_output","output":"pass;word! plain-pear redis-fake"}],"stream":true}""";
     using var first = await Call(responses, sample, req => req.Headers.Add("X-Private-Note", "plain-pear"));
     Check(first.StatusCode == HttpStatusCode.OK && transport.Body.Contains("[SECRET] [SECRET] [SECRET]") &&
         !transport.Body.Contains("plain-pear"), "tool output masked before upstream transport");
-    Check(transport.Target == "https://api.openai.com/v1/responses" && transport.Auth == "Bearer openai-dummy" &&
-        !transport.Headers.Contains("X-Private-Note"), "fixed OpenAI origin, caller authorization and header allowlist");
+    Check(transport.Target == target && transport.Auth == bearer &&
+        !transport.Headers.Contains("X-Private-Note"), "only the ChatGPT bearer is forwarded when no workspace ID is available");
     Check(first.Content.Headers.ContentType?.MediaType == "text/event-stream" &&
         await first.Content.ReadAsStringAsync() == RecordingHandler.Sse, "SSE response passes through without unmasking");
-
-    const string grok = "/grok/v1/responses";
-    static void UseGrokKey(HttpRequestMessage request) => request.Headers.Authorization = new("Bearer", "xai-demo");
-    await Deny(grok, sample, 401, "Grok requires its own key");
-    await Deny(responses, sample, 401, "Grok credentials cannot reach OpenAI", UseGrokKey);
-    await Deny("/api" + grok, sample, 404, "standalone listener does not serve shared Grok URLs", UseGrokKey);
-    using var grokReply = await Call(grok, """{"input":"plain-pear"}""", UseGrokKey);
-    Check(grokReply.IsSuccessStatusCode && transport.Target == "https://api.grok.com/v1/responses" &&
-        transport.Auth == "Bearer xai-demo" && transport.Body == """{"input":"[SECRET]"}""",
-        "standalone Grok request sends masked text to the fixed origin");
 
     foreach (bool failAfterFirst in new[] { false, true })
     {
@@ -175,21 +179,15 @@ try
         {
             Content = new StringContent("""{"input":"plain-pear","stream":true}""", Encoding.UTF8, "application/json")
         };
-        request.Headers.Add("Authorization", "Bearer openai-dummy");
         await transport.CheckSse(local, request, "data: [SECRET]\r\n\r\n"u8.ToArray(),
             failAfterFirst ? null : "data: [DONE]\n\n"u8.ToArray(), Check);
         Check(transport.Calls == before + 1 && transport.Method == HttpMethod.Post &&
-            transport.Target == "https://api.openai.com/v1/responses" && transport.Auth == "Bearer openai-dummy" &&
+            transport.Target == target && transport.Auth == bearer &&
             transport.SentHeaders?.Count() == 1 && transport.Body == """{"input":"[SECRET]","stream":true}""",
             "one masked streaming request reaches the expected provider");
     }
 
-    const string clean = """{ "messages": [{"content":"nothing private"}] }""";
-    using var second = await Call(messages, clean);
-    Check(second.IsSuccessStatusCode && transport.Target == "https://api.anthropic.com/v1/messages?beta=true" &&
-        transport.Headers.Contains("dummy-feature") && transport.Auth == "anthropic-dummy" && transport.Body == clean,
-        "Claude beta query, headers, and unchanged clean request");
-    await Deny(messages, sample, 403, "Anthropic blocks a match by default");
+    const string clean = """{ "input": "nothing private" }""";
     await Deny(responses, "{broken", 422, "invalid JSON never forwarded");
     await Deny(responses, """{"input":[{"type":"input_image","image_url":"example"}]}""", 422, "reject image payload");
 
@@ -200,8 +198,8 @@ try
         transport.NextResponse = () => throw failure;
         using var reply = await Call(responses, """{"input":"plain-pear"}""");
         string error = await reply.Content.ReadAsStringAsync();
-        Check(transport.Calls == before + 1 && transport.Target == "https://api.openai.com/v1/responses" &&
-            transport.Body == """{"input":"[SECRET]"}""" && transport.Auth == "Bearer openai-dummy",
+        Check(transport.Calls == before + 1 && transport.Target == target &&
+            transport.Body == """{"input":"[SECRET]"}""" && transport.Auth == bearer,
             $"one masked request reached the transport before {failure.GetType().Name}");
         Check(reply.StatusCode == HttpStatusCode.BadGateway &&
             error == """{"error":{"type":"local_filter","message":"Proxy or upstream failure."}}""",
@@ -217,49 +215,24 @@ try
     {
         req.Headers.Add("OpenAI-Project", "fixture-project");
         req.Headers.Add("X-Private-Note", "plain-pear");
-        req.Headers.Add(GatewayState.Header, "Bearer dummy-local-key");
-        req.Headers.Add("x-api-key", "unrelated");
     }))
     {
         Check(transport.Calls == beforeProviderError + 1 && transport.Method == HttpMethod.Post &&
-            transport.Target == "https://api.openai.com/v1/responses" && transport.Body == clean &&
-            transport.Auth == "Bearer openai-dummy" && transport.SentHeaders?.Count() == 2 &&
-            transport.SentHeaders.GetValues("OpenAI-Project").Single() == "fixture-project",
-            "a provider 422 follows one POST to OpenAI with exactly the bearer and project headers");
+            transport.Target == target && transport.Body == clean &&
+            transport.Auth == bearer && transport.SentHeaders?.Count() == 1,
+            "a provider 422 follows one POST to ChatGPT without project or local routing headers");
         Check(reply.StatusCode == HttpStatusCode.UnprocessableEntity && await reply.Content.ReadAsStringAsync() == providerError,
             "a provider 422 passes through unchanged after one send");
     }
 
     await Deny(responses, sample, 415, "reject compressed bytes", req => req.Content!.Headers.ContentEncoding.Add("zstd"));
     await Deny(responses, sample, 403, "reject browser origin", req => req.Headers.Add("Origin", "https://example.invalid"));
-    await Deny(responses, sample, 401, "missing provider key", req => req.Headers.Remove("Authorization"));
-    await Deny(messages, clean, 401, "a bearer token cannot replace the Anthropic key", req =>
-    {
-        req.Headers.Remove("x-api-key");
-        req.Headers.Add("Authorization", "Bearer openai-dummy");
-    });
-    await Deny("/v1/messages?beta=false", clean, 404, "reject unrecognized Anthropic query");
-    await Deny(responses + "?beta=true", clean, 404, "Anthropic query is unavailable on OpenAI routes");
     await Deny(responses, clean, 415, "reject non-UTF-8 charset", req => req.Content!.Headers.ContentType!.CharSet = "utf-16");
-    await Deny(responses, sample, 422, "secret in optional header", req => req.Headers.Add("OpenAI-Project", "plain-pear"));
     await Deny("/v1/files", sample, 404, "no arbitrary route");
     await Deny(responses + "?secret=plain-pear", sample, 404, "no arbitrary query");
 
-    int previous = transport.Calls;
-    using var count = await Call("/v1/messages/count_tokens?beta=true", clean, req =>
-    {
-        req.Headers.Add("Authorization", "Bearer openai-dummy");
-        req.Headers.Add("OpenAI-Project", "unrelated");
-        req.Headers.Add("X-SecretMask-Key", "Bearer dummy-local-key");
-    });
-    Check(count.IsSuccessStatusCode && transport.Calls == previous + 1 && transport.Body == clean &&
-        transport.Target == "https://api.anthropic.com/v1/messages/count_tokens?beta=true" &&
-        transport.Auth == "anthropic-dummy" && !transport.Headers.Contains("unrelated") &&
-        !transport.Headers.Contains("dummy-local-key"), "count tokens forwards only the Anthropic credentials and query");
-    Put(aspire, """{"flag":"beta=true"}""");
-    await Deny(messages, clean, 422, "a matching Anthropic query cannot be forwarded or silently removed");
     Put(aspire, """{"rotated":"new-value"}""");
-    using var rotated = await Call("/v1/chat/completions", """{"messages":[{"content":"plain-pear new-value"}]}""");
+    using var rotated = await Call(responses, """{"input":"plain-pear new-value"}""");
     Check(rotated.IsSuccessStatusCode && transport.Body.Contains("[SECRET] [SECRET]"), "refresh and retain rotated values for chat history");
     Put(dotnet, "{");
     await Deny(responses, sample, 503, "unreadable index stops forwarding");
@@ -268,33 +241,14 @@ try
     await Deny(responses, sample, 503, "removed discovered file stops forwarding");
     await app.StopAsync();
 
-    async Task Mode(Settings options, string route, int status, string expected, int calls, string name, bool stream = false)
-    {
-        var before = transport.Calls;
-        await using var instance = SecretMask.Program.Build(options, upstream);
-        await instance.StartAsync();
-        using var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = new Uri(instance.Urls.Single()) };
-        client.DefaultRequestHeaders.Add("Authorization", "Bearer openai-dummy");
-        client.DefaultRequestHeaders.Add("x-api-key", "anthropic-dummy");
-        using var response = await client.PostAsJsonAsync(route, new { input = "refreshed-value", stream });
-        string data = calls > 0 ? transport.Body : await response.Content.ReadAsStringAsync();
-        Check((int)response.StatusCode == status && data.Contains(expected) && !data.Contains("refreshed-value") && transport.Calls == before + calls, name);
-        await instance.StopAsync();
-    }
-    await Mode(settings with { Preview = true }, responses, 200, "\"decision\":\"mask\"", 0, "preview shows decision without forwarding");
-    await Mode(settings with { Preview = true }, responses, 200, "response.completed", 0, "local Codex preview stream", true);
-    await Mode(settings with { Block = true }, responses, 403, "detected", 0, "strict block mode");
-    await Mode(settings with { MaskAnthropic = true }, "/v1/messages/count_tokens", 200, "[SECRET]", 1, "optional Anthropic masking");
     File.Delete(dotnet); // Start the dev container check with empty synthetic stores.
     StoreDiscoveryChecks.Run(home, Check);
     CodexToolChecks.Run(Check);
     ProtocolPolicyChecks.Run(Check);
     NumericPolicyChecks.Run(Check);
     SmartMatchingChecks.Run(home, Check);
-    await SmartMatchingChecks.Routes(home, Check);
     CodexReplayChecks.Run(Check);
     await ChatGptChecks.Run(home, Check);
-    await ApiClientChecks.Run(home, Check);
     await AgentHandoffChecks.Run(home, Check);
     await CacheRoutingChecks.Run(home, Check);
     if (OperatingSystem.IsMacOS())
@@ -371,7 +325,7 @@ internal sealed class RecordingHandler : HttpMessageHandler
         Method = request.Method;
         Body = await request.Content!.ReadAsStringAsync(cancellationToken);
         Target = request.RequestUri!.AbsoluteUri;
-        Auth = request.Headers.Authorization?.ToString() ?? request.Headers.GetValues("x-api-key").Single();
+        Auth = request.Headers.Authorization?.ToString() ?? throw new Exception("Missing ChatGPT authorization.");
         SentHeaders = request.Headers;
         if (NextResponse is { } respond)
         {

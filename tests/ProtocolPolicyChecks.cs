@@ -109,7 +109,7 @@ internal static class ProtocolPolicyChecks
             entries.All(x => x.GetProperty("content")[0].GetProperty("text").ValueEquals("[SECRET] [SECRET]")),
             "500 colliding UUIDs stay intact while every short PIN and password in agent content is masked");
         check(filter.Filter(masked.Body, codex: true).Body.SequenceEqual(masked.Body), "replaying all 500 results is stable");
-        check(filter.Filter(batch, codex: false).Matches == 1500, "the API-key path receives no ID exemptions");
+        check(filter.Filter(batch, codex: false).Matches == 1500, "ordinary JSON receives no ID exemptions");
         foreach (string literal in new[] { "1", "14", "143", "1438" })
         {
             var shortFilter = new TextFilter([literal]);

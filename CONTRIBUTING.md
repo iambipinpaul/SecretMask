@@ -4,13 +4,13 @@ Start with the [offline quickstart](docs/gateway.md#offline-quickstart). The pro
 
 ## Follow a request
 
-For a live `POST /v1/responses` in API-key mode, imagine the caller sends `{"input":"Login failed for pear-demo-4827"}` with the [demo file](examples/demo.json) loaded.
+For a live `POST /v1/responses` from Codex with ChatGPT sign-in, imagine the caller sends `{"input":"Login failed for pear-demo-4827"}` with the [demo file](examples/demo.json) loaded.
 
 1. [Program.Build](src/Program.cs) creates the loopback listener and connects it to [Proxy.Handle](src/Proxy.cs). The proxy normally scans at startup. [SecretSources](src/SecretSources.cs) finds the password inside the connection string. With discovery enabled, [StoreDiscovery](src/StoreDiscovery.cs) tracks required files and temporary Aspire copies by default.
-2. `Proxy.Serve` checks the caller. [ProviderRoute](src/ProviderRoute.cs) selects a fixed destination from the method, path, query and configured mode. It checks the provider credential. The ChatGPT gateway requires TLS and a separate local key. Reusing that key in the provider bearer or forwarded metadata stops the request before dispatch.
+2. `Proxy.Serve` checks the caller. [ProviderRoute](src/ProviderRoute.cs) maps the allowed method, path and query to the first-party Codex backend. ChatGPT validates the session. The ChatGPT gateway requires TLS and a separate local key. Reusing that key in the provider bearer or forwarded metadata stops the request before dispatch.
 3. After the upload, [SecretIndex](src/SecretIndex.cs) refreshes again so a rotation during upload counts. One snapshot covers headers and body. A failed scan stops the request with 503. Successful scans retain earlier values until shutdown, with strict matches taking precedence over smart ones. The active gateway key joins the strict matcher after the store health and size checks. It cannot make an empty store look populated.
 4. `ProviderRoute.FilterHeaders` checks the query and allowed headers. [TextFilter.Filter](src/TextFilter.cs) parses the body. [RequestWriter](src/RequestWriter.cs) walks the JSON once per request, asking [RequestFields](src/RequestFields.cs) which paths are prose, protocol fields or ordinary data. Embedded tool JSON shares the match limit. A nested field named like a protocol field cannot acquire its privileges.
-5. `Proxy.Serve` returns preview and block decisions locally. In this live example `Proxy.Relay` sends `{"input":"Login failed for [SECRET]"}` to `https://api.openai.com/v1/responses`. This is the single `HttpClient.SendAsync` call. Replies stream back without restoring values.
+5. `Proxy.Serve` returns preview and block decisions locally. In this live example `Proxy.Relay` sends `{"input":"Login failed for [SECRET]"}` to `https://chatgpt.com/backend-api/codex/responses`. This is the single `HttpClient.SendAsync` call. Replies stream back without restoring values.
 
 **Trace a rejection** by putting the same password in `model`. The first three steps are identical. `RequestFields.MustStayIntact` protects the model, so a replacement raises `UnsafePayload`. `Proxy.Serve` returns a fixed 422 with “Nothing forwarded.” before it calls `Relay`. Live `--block` rejects a match in otherwise maskable text with 403. A provider can also return 422 after a send. The proxy passes that reply through unchanged. A transport exception before the response starts produces a generic 502.
 
@@ -30,7 +30,6 @@ An explicit `strict: false` takes a narrower path. [AppServerDecision](src/Codex
 | --- | --- | --- |
 | Discovery, removal or strict versus smart matching | [SecretIndex](src/SecretIndex.cs), [SmartMatching](src/SmartMatching.cs), [TextFilter](src/TextFilter.cs) | [StoreDiscoveryChecks](tests/StoreDiscoveryChecks.cs), [SmartMatchingChecks](tests/SmartMatchingChecks.cs) |
 | Credentials, headers, streaming or model switches | [ProviderRoute](src/ProviderRoute.cs), [Proxy](src/Proxy.cs) | [ChatGptChecks](tests/ChatGptChecks.cs), [CacheRoutingChecks](tests/CacheRoutingChecks.cs) |
-| API client routing or offline replies | [ProviderRoute](src/ProviderRoute.cs), [PreviewStream](src/PreviewStream.cs), [launchers](features/src/secretmask/client.sh) | [ApiClientChecks](tests/ApiClientChecks.cs), [Feature launcher checks](features/test/secretmask/api_clients.sh) |
 | Tool arguments, results or numeric controls | [RequestWriter](src/RequestWriter.cs), [ReplayControls](src/ReplayControls.cs) | [NumericPolicyChecks](tests/NumericPolicyChecks.cs), [CodexToolChecks](tests/CodexToolChecks.cs) |
 | New item kinds, IDs or automatic review | [CodexProtocol](src/CodexProtocol.cs), [RequestFields](src/RequestFields.cs) | [ProtocolPolicyChecks](tests/ProtocolPolicyChecks.cs), [CodexReplayChecks](tests/CodexReplayChecks.cs), [LongSessionChecks](tests/LongSessionChecks.cs) |
 | Subagent messages and resumed threads | [HandoffStream](src/HandoffStream.cs), [AgentHandoffs](src/AgentHandoffs.cs), [HandoffStore](src/HandoffStore.cs) | [AgentHandoffChecks](tests/AgentHandoffChecks.cs) and the process restart check |
@@ -38,6 +37,8 @@ An explicit `strict: false` takes a narrower path. [AppServerDecision](src/Codex
 **History has two identities.** A cache alias must agree across outgoing headers and the body. Handoff verification uses the original local IDs. Only observed provider events can establish receipts for encrypted messages. The gateway can reload encrypted receipts from its private state directory after restart. Old secret values held in memory are lost on shutdown. A resumed chat can contain secrets that are no longer in any store.
 
 ## Verify a change
+
+Only support clients that can send their complete model requests through SecretMask using their own subscription login. A prompt hook alone cannot cover tool results or later turns. Never add an API-key fallback. Check the actual login configuration separately from offline transport tests.
 
 Run these from the repository root before editing and after each change. Use the console runner so its assertions actually execute. Use Python 3.11+ on Linux or macOS for the last command. It starts two successive gateways with the same temporary identity and a mock provider.
 

@@ -30,24 +30,6 @@
     "features": { "secretmask": { "configureCodex": false } },
     "waitFor": "postStartCommand"
   },
-  "api_clients": {
-    "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
-    "remoteUser": "vscode",
-    "features": { "secretmask": { "apiClients": true, "configureCodex": false } },
-    "waitFor": "postStartCommand"
-  },
-  "aot_api_clients": {
-    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
-    "remoteUser": "vscode",
-    "features": { "secretmask": { "apiClients": true, "maskAnthropic": true, "nativeAot": true } },
-    "waitFor": "postStartCommand"
-  },
-  "live_api_clients": {
-    "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
-    "remoteUser": "vscode",
-    "features": { "secretmask": { "mode": "live", "apiClients": true, "allowEmptySecrets": false } },
-    "waitFor": "postStartCommand"
-  },
   "resolute_preview": {
     "image": "mcr.microsoft.com/devcontainers/dotnet:11.0-resolute",
     "remoteUser": "vscode",
@@ -55,8 +37,6 @@
       "secretmask": {
         "mode": "preview",
         "configureCodex": true,
-        "apiClients": false,
-        "maskAnthropic": false,
         "allowEmptySecrets": true,
         "allowRemovedSecretFiles": true,
         "nativeAot": false,

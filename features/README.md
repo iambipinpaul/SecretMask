@@ -1,12 +1,14 @@
 # SecretMask for .NET in Dev Containers
 
-This Feature runs the SecretMask gateway inside a Linux Dev Container. Codex works by default. [GitHub Copilot CLI, CodeAlta, Grok Build and Claude Code](#use-other-clients) are opt-in. The default **preview** runs locally with two fictional values. In **live** mode, the gateway checks the container user's .NET User Secrets and Aspire development stores before forwarding supported requests. Both gateway builds are self-contained. Install the clients and any SSH server separately.
+This Feature runs the SecretMask gateway for Codex inside a Linux Dev Container. The default **preview** runs locally with two fictional values. In **live** mode, the gateway masks values from the container user's .NET User Secrets and Aspire development stores before forwarding supported requests using your ChatGPT sign-in. Both gateway builds are self-contained. Neither requires a separate .NET installation. Install Codex and any SSH server separately.
 
 Install the [public Feature](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask) from GitHub Container Registry without signing in. You can also [build the Feature locally](#build-and-release) or [try the C# proxy from source](../docs/gateway.md#offline-quickstart).
 
+**Only Codex with ChatGPT sign-in is supported.** Use Codex in the container terminal, or connect a client that runs Codex in that same container and uses the configured provider. Opening the container in VS Code or Rider does not protect GitHub Copilot, Grok Build, Claude Code or CodeAlta. SecretMask cannot filter sessions that use a different connection.
+
 ## Start with preview
 
-This complete `.devcontainer/devcontainer.json` shows all defaults. You can replace the Feature options with `{}` for the same offline preview.
+This complete `.devcontainer/devcontainer.json` shows all eight defaults. You can replace the Feature options with `{}` for the same offline preview.
 
 Use a non-root development user under `/home` on Ubuntu 24.04 or 26.04, or Debian 12 or 13, on Linux x64 or Arm64. Rebuild the container when changing versions or options.
 
@@ -18,8 +20,6 @@ Use a non-root development user under `/home` on Ubuntu 24.04 or 26.04, or Debia
     "ghcr.io/iambipinpaul/secretmask-features/secretmask:0.1": {
       "mode": "preview",
       "configureCodex": true,
-      "apiClients": false,
-      "maskAnthropic": false,
       "allowEmptySecrets": true,
       "allowRemovedSecretFiles": true,
       "nativeAot": false,
@@ -43,26 +43,6 @@ devcontainer exec --workspace-folder . secretmask-gateway status
 ```
 
 To test through Codex, sign in with ChatGPT and confirm the SecretMask provider is selected. A new Codex chat in preview should respond to `Test pear-demo-4827 and sample-local-only-7298` with a local masking decision. The match count can include repeated context. Preview reads only the bundled fixture and sends no model requests upstream. The old `secretmask-preview` command is available only in preview mode.
-
-## Use other clients
-
-If you use an IDE, run these commands in the container's terminal. Opening a remote project alone does not route an IDE's chat through the gateway. For CodeAlta's built-in chat, see [CodeAlta Desktop over SSH](../docs/clients.md#codealta-desktop-over-ssh).
-
-Set `"apiClients": true` in the Feature options and rebuild. The [client setup example](../docs/clients.md#dev-container) uses `"mode": "preview"` for a test without a paid account. If you only use these clients, set `"configureCodex": false` to leave your Codex profile alone.
-
-Install the client you want inside the container. From a trusted project directory, run its command.
-
-```sh
-secretmask-gateway status
-secretmask-gateway grok -p "Test pear-demo-4827 and sample-local-only-7298"
-secretmask-gateway copilot --sync-session=off -s -p "Test pear-demo-4827 and sample-local-only-7298"
-secretmask-gateway codealta "Test pear-demo-4827 and sample-local-only-7298"
-secretmask-gateway claude -p "Test pear-demo-4827 and sample-local-only-7298"
-```
-
-Expect a local preview decision with two matches in a clean folder. Grok, Copilot and CodeAlta should say `mask`. Claude Code should say `block`. To test experimental Anthropic masking, also set `"maskAnthropic": true` and rebuild. It can break conversation signatures.
-
-For live use, review [credentials, billing and tool permissions](../docs/clients.md#live-use) first. A normal `grok`, `copilot`, `altacli` or `claude` invocation does not inherit these launcher settings. Keep port 5279 private.
 
 ## Automatic startup and recovery
 
@@ -98,7 +78,7 @@ For example, after you delete a file containing a password, the gateway keeps ma
 
 **If you depend on mounted secrets**, consider setting both options to `false` next to `"mode": "live"`. A disconnected mount can look like a deletion. The gateway cannot mask values it has never loaded. Startup and `secretmask-gateway status` warn when a successful scan finds no current values.
 
-1. When you have development secrets, make them available **inside the container**, under the same user as the client. SecretMask discovers all projects under `~/.microsoft/usersecrets/<id>/secrets.json` and `~/.aspire/secrets/<id>/Development.json`. Host stores are separate. Use your usual provisioning process or mount only the required stores read-only at runtime. Avoid committing secrets or baking them into the image.
+1. When you have development secrets, make them available **inside the container**, under the same user as Codex. SecretMask discovers all projects under `~/.microsoft/usersecrets/<id>/secrets.json` and `~/.aspire/secrets/<id>/Development.json`. Host stores are separate. Use your usual provisioning process or mount only the required stores read-only at runtime. Avoid committing secrets or baking them into the image.
 2. Reconnect over SSH or open a fresh container terminal. Run the checks below. Expect `SecretMask live healthy` and a ChatGPT login. If needed, use `codex login --device-auth` where enabled. Keep the host's Codex credentials off the container.
 3. Start a **new remote Codex chat**. A normal model reply should replace the offline decision message. To check masking, use only a unique fictional value registered in a development store. A normal reply by itself cannot prove the gateway handled it.
 
@@ -111,7 +91,7 @@ codex login status
 
 **If forwarding is blocked**, check for an incomplete save, a linked file, or a permissions problem. These cause HTTP 503 regardless of the removal setting. If you require previously discovered files, restore the missing file or restart the gateway after confirming an intentional removal. A healthy status cannot tell you whether every intended secret is present.
 
-Codex supplies its ChatGPT credential to the local gateway, which sends it to the [first-party Codex backend](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway) with the masked request. No OpenAI API key is needed. Your subscription and workspace restrictions apply. Only use this in a trusted container. The gateway handles the session credential in memory.
+Codex supplies its ChatGPT credential to the local gateway, which sends it to the [first-party Codex backend](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway) with the masked request. Provider API keys are unsupported. Your ChatGPT plan limits and workspace restrictions apply. The local gateway key only protects the connection to SecretMask. Only use this in a trusted container. The gateway handles the session credential in memory.
 
 The filter replaces exact matches in supported outgoing text with `[SECRET]`. It can miss transformed or unregistered secrets. It cannot prevent another process under the same user from reading files. Voice, plugins, tools and other traffic may use separate routes. See [limits](../docs/gateway.md#limits-and-trust).
 
@@ -154,6 +134,13 @@ Both builds support preview, live forwarding, and manual or automatic Codex setu
 To switch back, set `nativeAot` to `false` or omit it and rebuild. Pin a full version to keep a specific release. Shorter tags can move to a newer release. A running container keeps its installed executable until you rebuild.
 
 ## Upgrading
+
+**Moving from 0.1.43 or an older profile**
+
+1. Remove `apiClients` and `maskAnthropic` from `devcontainer.json` if present. Stop using the old launchers and `/api` addresses. Rebuild the container.
+2. In a fresh profile, the Feature creates the Codex settings automatically. If you keep your home directory, back up `~/.codex/config.toml` and compare it with `~/.local/share/secretmask-preview/provider.toml`. Set `forced_login_method = "chatgpt"` and `model_provider = "secretmask-chatgpt"` above the first table. Keep the generated provider block. The Feature leaves existing files alone and reports a mismatch.
+3. Start a new terminal. Run `secretmask-gateway start`, `secretmask-gateway status` and `codex login status`. Use your normal ChatGPT sign-in. Codex can sign out a profile that previously used a provider key. Use a separate profile if other work needs different login settings.
+4. Check the [offline preview](#start-with-preview) in a new chat before sending sensitive text. A healthy gateway alone cannot confirm which client is using it.
 
 Use `:0.1` to follow public patches when you rebuild. To pin a specific build, use its exact [version tag](https://github.com/iambipinpaul/SecretMask/pkgs/container/secretmask-features%2Fsecretmask/versions). If you use a Dev Container lockfile, update it when upgrading.
 
@@ -203,7 +190,7 @@ echo "$CODEX_CA_CERTIFICATE"
 secretmask-gateway status
 ```
 
-- **`configureCodex: true`** is the default. The Feature creates `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`) only when missing. A conflicting profile stops setup without overwriting it. Treat a failed setup as unprotected.
+- **`configureCodex: true`** is the default. The Feature creates `$CODEX_HOME/config.toml` (normally `~/.codex/config.toml`) only when missing. Startup and status check the selected provider and ChatGPT login policy. A conflicting profile stops setup without overwriting it. Treat a failed setup as unprotected.
 - **`configureCodex: false`** keeps the current provider and writes a suggested configuration for manual review. It does not switch an existing profile or turn on live mode. Live mode still reads the stores even if automatic provider setup is disabled.
 
 Both modes retain the original private state directory `~/.local/share/secretmask-preview` so existing provider helpers still work. Its `provider.toml` is the generated suggestion. If persisting a home with certificates from 0.1.0, use a fresh profile if a strict TLS client reports a missing authority key identifier.

@@ -2,23 +2,13 @@
   "id": "secretmask",
   "version": "0.1.16",
   "name": "SecretMask for .NET",
-  "description": "Run a local Codex gateway with optional Claude Code, GitHub Copilot CLI, CodeAlta and Grok Build API clients. Preview stays offline.",
+  "description": "Mask .NET and Aspire secrets in Codex requests with ChatGPT sign-in. Preview stays offline by default.",
   "options": {
     "mode": {
       "type": "string",
       "enum": ["preview", "live"],
       "default": "preview",
-      "description": "Preview uses fictional values offline. Live checks the container user's .NET and Aspire stores before forwarding to the selected provider."
-    },
-    "apiClients": {
-      "type": "boolean",
-      "default": false,
-      "description": "Add API-key routes to the private HTTPS gateway for Claude Code, GitHub Copilot CLI, CodeAlta and Grok Build. Use secretmask-gateway to launch a client."
-    },
-    "maskAnthropic": {
-      "type": "boolean",
-      "default": false,
-      "description": "With apiClients, opt into experimental Anthropic text masking instead of blocking matches. Rewriting can break conversation signatures."
+      "description": "Preview uses fictional values offline. Live forwards with ChatGPT sign-in and masks values found in the container user's .NET and Aspire stores."
     },
     "allowEmptySecrets": {
       "type": "boolean",

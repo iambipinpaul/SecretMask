@@ -67,8 +67,10 @@ internal static class ChatGptChecks
         finally { Console.SetOut(originalOut); }
         string sample = config.ToString();
         check(generated == 0 && sample.Contains("https://127.0.0.1:5280/v1") &&
+            sample.Contains("forced_login_method = \"chatgpt\"") &&
             sample.Contains("requires_openai_auth = true") && sample.Contains("supports_websockets = false") &&
-            sample.Contains("credential_export") && !sample.Contains(key) && !sample.Contains("env_key"),
+            sample.Contains("credential_export") && !sample.Contains(key) && !sample.Contains("env_key") &&
+            !sample.Contains("experimental_bearer_token"),
             "generated config uses Codex sign-in and a separate helper without embedding a key");
         var settings = Settings.Parse(["--chatgpt", "--state-dir", dir, "--file", file]) with { Port = 0 };
         var live = Settings.Parse(["--chatgpt", "--state-dir", dir, "--discover", "--wait-for-secrets"]) with { Port = 0 };
@@ -141,6 +143,29 @@ internal static class ChatGptChecks
                     "ChatGPT rejects " + name + " locally");
             }
 
+            if (scenario == settings || preview)
+            {
+                foreach (var path in new[] { "/api/v1/responses", "/api/v1/responses/compact", "/api/v1/chat/completions",
+                    "/api/v1/messages", "/api/v1/messages/count_tokens?beta=true", "/api/grok/v1/responses",
+                    "/api/grok/v1/responses/compact", "/grok/v1/responses", "/grok/v1/responses/compact",
+                    "/v1/chat/completions", "/v1/messages", "/v1/messages?beta=true", "/v1/messages/count_tokens" })
+                    await Deny(mode + " removed route " + path, path, status: 404);
+
+                foreach (var path in new[] { Responses, Responses + "/compact", Models })
+                {
+                    if (preview && path == Models) continue; // Offline discovery is disabled.
+                    string? body = path == Models ? null : ToolOutput;
+                    foreach (var prefix in new[] { "sk-", "sk-proj-", "sk-ant-", "xai-", "ghp_", "github_pat_" })
+                        await Deny(mode + " " + prefix + " key on " + path, path, body,
+                            r => r.Headers.Authorization = new("Bearer", prefix + "fixture"), 401);
+                    foreach (var header in new[] { "X-API-Key", "api-key" })
+                        await Deny(mode + " mixed " + header + " on " + path, path, body,
+                            r => r.Headers.Add(header, "fixture"), 401);
+                    if (!preview)
+                        await Deny("missing ChatGPT sign-in on " + path, path, body,
+                            r => r.Headers.Remove("Authorization"), 401);
+                }
+            }
             if (scenario == valueLimit || scenario == characterLimit)
             {
                 string limit = scenario == valueLimit ? "value count" : "character count";
@@ -677,9 +702,6 @@ internal static class ChatGptChecks
                 r.Headers.Remove("X-SecretMask-Key");
                 r.Headers.Add("X-SecretMask-Key", "Bearer wrong-token");
             }, status: 401);
-            await Deny("missing authorization", edit: r => r.Headers.Remove("Authorization"), status: 401);
-            await Deny("project key on subscription route", edit: r =>
-                r.Headers.Authorization = new("Bearer", "sk-test-fixture"), status: 401);
             foreach (var path in new[] { Responses, Responses + "/compact", Models })
                 await Deny("gateway key reused as provider bearer on " + path, path, path == Models ? null : ToolOutput,
                     r => r.Headers.Authorization = new("bEaReR", key), 401);
@@ -720,12 +742,14 @@ internal static class ChatGptChecks
             await Deny("image input", body: """{"input":[{"type":"input_image","image_url":"example"}]}""");
             await Deny("model query extension", Models + "&other=1", null);
             await Deny("invalid model version", "/v1/models?client_version=untrusted", null);
-            foreach (var path in new[] { "/v1/files", "/v1/messages", "/v1/chat/completions", Responses + "?other=1" })
+            foreach (var path in new[] { "/v1/files", Responses + "?other=1" })
                 await Deny(path, path);
 
+            int beforeExpiry = transport.Calls;
             transport.Expired = true;
             using var expired = await Call(Responses, ToolOutput);
-            check(expired.StatusCode == HttpStatusCode.Unauthorized, "session expiry reaches Codex for refresh");
+            check(expired.StatusCode == HttpStatusCode.Unauthorized && transport.Calls == beforeExpiry + 1 &&
+                transport.Target == Origin + "/responses", "session expiry returns to Codex without a provider fallback");
             transport.Expired = false;
             int priorRedirect = transport.Calls;
             transport.Redirect = true;

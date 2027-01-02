@@ -8,11 +8,9 @@ account=${_REMOTE_USER:-}
 home=$(getent passwd "$account" | cut -d: -f6)
 case "$home" in /home/*) ;; *) fail 'Expected a development account under /home.' ;; esac
 case "${CONFIGURECODEX:-true}" in true|false) ;; *) fail 'configureCodex must be a boolean.' ;; esac
-case "${APICLIENTS-false}" in true|false) ;; *) fail 'apiClients must be a boolean.' ;; esac
-case "${MASKANTHROPIC-false}" in
-    false) ;;
-    true) [ "${APICLIENTS-false}" = true ] || fail 'maskAnthropic requires apiClients.' ;;
-    *) fail 'maskAnthropic must be a boolean.' ;;
+case "${APICLIENTS-false}:${MASKANTHROPIC-false}" in
+    false:false) ;;
+    *) fail 'Remove apiClients and maskAnthropic. Only Codex with ChatGPT sign-in is supported.' ;;
 esac
 case "${MODE-preview}" in preview|live) ;; *) fail 'mode must be preview or live.' ;; esac
 case "${ALLOWEMPTYSECRETS-true}" in true|false) ;; *) fail 'allowEmptySecrets must be a boolean.' ;; esac
@@ -75,13 +73,11 @@ install -m 0755 "$binary" /usr/local/bin/secretmask
 install -m 0755 gateway.sh /usr/local/bin/secretmask-gateway
 install -m 0755 entrypoint.sh supervise.sh "$dest/"
 ln -sfn secretmask-gateway /usr/local/bin/secretmask-preview
-install -m 0644 demo.json smart-demo.json verify.py checksums.txt client.sh "$dest/"
+install -m 0644 demo.json smart-demo.json verify.py checksums.txt "$dest/"
 # The remote user reads these public options even when the builder uses umask 077.
 install_option() {
     printf '%s\n' "$2" | install -m 0644 /dev/stdin "$dest/$1"
 }
-install_option api-clients "${APICLIENTS-false}"
-install_option mask-anthropic "${MASKANTHROPIC-false}"
 install_option smart-keys "$keys"
 install_option agent-namespace "$agent_namespace"
 install_option mode "${MODE-preview}"

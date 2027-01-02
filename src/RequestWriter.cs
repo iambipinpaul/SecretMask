@@ -29,14 +29,13 @@ internal sealed class RequestWriter(TextFilter filter, string? agentNamespace,
         switch (item.ValueKind)
         {
             case JsonValueKind.Object:
-                string? kind = part is Part.Input or Part.ChatContent && item.TryGetProperty("type", out var type)
+                string? kind = codex && part == Part.Input && item.TryGetProperty("type", out var type)
                     && type.ValueKind == JsonValueKind.String ? type.GetString() : null;
                 writer.WriteStartObject();
                 foreach (var field in item.EnumerateObject())
                 {
                     CheckField(filter, codex, part, kind, field);
                     if (codex && WriteControl(item, field, part, kind, writer, proof)) continue;
-                    if (!codex && WriteApiToolData(item, field, part, kind, writer)) continue;
                     if (field.Value.ValueKind == JsonValueKind.Number)
                     {
                         WriteNumber(item, field, writer, codex, part, call);
@@ -49,11 +48,11 @@ internal sealed class RequestWriter(TextFilter filter, string? agentNamespace,
                         writer.WriteStringValue(filter.Replace(field.Value.GetString()!, ref matches, prose: true));
                     else
                     {
-                        var child = Child(part, item, field, codex, kind);
+                        var child = Child(part, item, field);
                         bool smartChild = allowSmart &&
-                            (child is not (Part.Content or Part.ChatContent) || IsProse(part, item, field.Name));
+                            (child != Part.Content || IsProse(part, item, field.Name));
                         // Only the direct arguments object gets search's numeric policy.
-                        bool search = codex && kind == "tool_search_call" && field.NameEquals("arguments") &&
+                        bool search = kind == "tool_search_call" && field.NameEquals("arguments") &&
                             field.Value.ValueKind == JsonValueKind.Object;
                         Write(field.Value, writer, child, codex, smartChild, call: search ? item : default, proof: proof);
                     }
@@ -74,15 +73,6 @@ internal sealed class RequestWriter(TextFilter filter, string? agentNamespace,
                 item.WriteTo(writer);
                 break;
         }
-    }
-
-    // Copilot and CodeAlta can replay JSON inside a string on any of the three
-    // wire formats. Decode it as data, without Codex's numeric exceptions.
-    bool WriteApiToolData(JsonElement item, JsonProperty field, Part part, string? kind, Utf8JsonWriter writer)
-    {
-        if (field.Value.ValueKind != JsonValueKind.String) return false;
-        var policy = ApiToolData(part, kind, item, field.Name);
-        return policy != Handling.Text && WriteEmbeddedJson(field.Name, field.Value.GetString()!, policy, writer, default);
     }
 
     void WriteArray(JsonElement items, Utf8JsonWriter writer, Part part, bool codex, bool allowSmart, AgentHandoffs.Proof proof)

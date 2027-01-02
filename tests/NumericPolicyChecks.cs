@@ -131,7 +131,7 @@ internal static class NumericPolicyChecks
         Reject("tool schema default", Body(new { tools = new[] { new { type = "function", parameters = new { @default = 4 } } } }));
         Reject("root token budget", Body(new { input = "ok", max_output_tokens = 400 }));
         Reject("local action", Input(new { type = "local_shell_call", action = new { timeout_ms = 400 } }));
-        Reject("API-key mode has no timestamp exception", Input(new { type = "message",
+        Reject("ordinary JSON has no timestamp exception", Input(new { type = "message",
             internal_chat_message_metadata_passthrough = metadata }), codex: false);
     }
 

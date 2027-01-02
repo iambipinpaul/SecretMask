@@ -23,11 +23,16 @@ sealed class OfflineProvider : HttpMessageHandler
     {
         lock (Records) File.AppendAllText(path, line + "\n");
     }
-    static readonly Settings Fixture = new(["fixture.json"], false, 0, false, false, false, "identity",
+    static readonly Settings Fixture = new(["fixture.json"], false, 0, false, false, "identity",
         SmartKeys: SmartMatching.ParseKeys("Display:Mode"));
 
-    public static async Task Main()
+    public static async Task Main(string[] args)
     {
+        if (args.Length > 0)
+        {
+            Environment.ExitCode = GatewayState.Command(args);
+            return;
+        }
         if (GatewayState.Command(["init", "--state-dir", "identity"]) != 0) throw new Exception("TLS setup failed");
         using var client = new HttpClient(new OfflineProvider());
         using var gateway = GatewayState.Load("identity");

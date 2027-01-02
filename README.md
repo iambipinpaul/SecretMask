@@ -1,19 +1,19 @@
 # SecretMask for .NET
 
-Protect **.NET User Secrets** and **Aspire development secrets** in requests from Codex, GitHub Copilot CLI, CodeAlta, Grok Build and Claude Code. Your app keeps the original values.
+Mask **.NET User Secrets** and **Aspire development secrets** in Codex requests inside your Dev Container. Your app keeps the original values.
+
+**Use Codex with ChatGPT sign-in.** SecretMask has no provider API-key mode. Connecting VS Code or Rider to the container does not route GitHub Copilot or other IDE assistants through SecretMask.
 
 `Login failed for pear-demo-4827` → `Login failed for [SECRET]`
 
 > [!WARNING]
 > Secrets can still leak. SecretMask only checks requests routed through it and can miss unknown or transformed values. Test with fictional data.
 
-**Trying another client?** [Run a local preview without signing in](docs/clients.md). Codex keeps its ChatGPT route. Grok Build uses the Grok API. Copilot CLI and CodeAlta can use the OpenAI API. Claude Code uses the Anthropic API and blocks matches by default. Live API use has separate billing.
-
 ## Add to your Dev Container
 
 Merge this into your existing `.devcontainer/devcontainer.json` and rebuild. No registry login required.
 
-**Live mode** in this Codex example forwards filtered requests to OpenAI, even if no secrets are loaded. For a complete configuration that stays offline, see [Start with preview](features/README.md#start-with-preview).
+**Live mode** forwards filtered requests to the first-party ChatGPT Codex backend, even if no secrets are loaded. For a complete configuration that stays offline, see [Start with preview](features/README.md#start-with-preview).
 
 ```json
 {
@@ -26,7 +26,7 @@ Merge this into your existing `.devcontainer/devcontainer.json` and rebuild. No 
 }
 ```
 
-[Set up Codex and your secret stores](features/README.md#use-live-mode) inside the container. Keep port `5279` private. Run `secretmask-gateway status` and check for `SecretMask live healthy` and any empty-store warnings.
+[Set up Codex and your secret stores](features/README.md#use-live-mode) inside the container. Keep port `5279` private. Run `secretmask-gateway status` and `codex login status`. Check for `SecretMask live healthy`, a ChatGPT login and any empty-store warnings. [Upgrading from 0.1.43 or an older profile](features/README.md#upgrading) requires a check of the Codex login setting.
 
 ## Feature options
 
@@ -34,10 +34,8 @@ You can omit any option to keep its default. Rebuild after changes. **Never put 
 
 | Option | Default | What it controls |
 | --- | --- | --- |
-| `mode` | `"preview"` | Preview stays offline. `"live"` forwards supported requests to the selected provider after filtering. |
+| `mode` | `"preview"` | Preview stays offline. `"live"` forwards filtered requests using ChatGPT sign-in. |
 | `configureCodex` | `true` | Creates a Codex config only if missing. Set to `false` for [manual setup](features/README.md#ssh-and-provider-settings). |
-| `apiClients` | `false` | Enables [Copilot CLI, CodeAlta, Grok Build and Claude Code](features/README.md#use-other-clients) on the same private HTTPS gateway. |
-| `maskAnthropic` | `false` | With `apiClients`, try experimental masking on Anthropic requests. Rewriting signed messages can break a conversation. |
 | `allowEmptySecrets` | `true` | Live requests can proceed when a scan finds no secrets. Set to `false` to require at least one. |
 | `allowRemovedSecretFiles` | `true` | Live requests can continue if a store disappears. Set to `false` to [require previously seen files](features/README.md#use-live-mode). |
 | `nativeAot` | `false` | Set to `true` to install the [Native AOT build](features/README.md#choosing-a-build). |
